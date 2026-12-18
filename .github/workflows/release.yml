@@ -59,7 +59,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config \
             libao-dev libcurl4-openssl-dev libgcrypt20-dev libjson-c-dev \
-            libavfilter-dev libavcodec-dev libavformat-dev libavutil-dev
+            libavfilter-dev libavcodec-dev libavformat-dev libavutil-dev \
+            patchelf
 
       - name: Build helper
         run: scripts/build-pianobar.sh
@@ -78,7 +79,7 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/icon.iconset dist
 
           cp target/release/pianobox "$APP/Contents/MacOS/pianobox"
-          cp target/pianobar/pianobar "$APP/Contents/MacOS/pianobar"
+          packaging/macos/bundle-helper.sh target/pianobar/pianobar "$APP/Contents/MacOS"
 
           for size in 16 32 128 256 512; do
             sips -z "$size" "$size" assets/icon.png --out "build/icon.iconset/icon_${size}x${size}.png" >/dev/null
@@ -111,12 +112,19 @@ jobs:
           mkdir -p "build/$NAME" dist
 
           cp target/release/pianobox "build/$NAME/pianobox"
-          cp target/pianobar/pianobar "build/$NAME/pianobar"
+          packaging/linux/bundle-libs.sh target/pianobar/pianobar "build/$NAME"
           cp assets/icon.png "build/$NAME/icon.png"
           cp packaging/linux/pianobox.desktop "build/$NAME/pianobox.desktop"
           cp packaging/linux/install.sh "build/$NAME/install.sh"
           chmod +x "build/$NAME/install.sh"
           chmod +x "build/$NAME/pianobox" "build/$NAME/pianobar"
+
+          if ldd "build/$NAME/pianobar" | grep -q "not found"; then
+            echo "::error::Helper has unresolved libraries:"
+            ldd "build/$NAME/pianobar"
+            exit 1
+          fi
+
           tar -C build -czf "dist/${NAME}.tar.gz" "$NAME"
 
           ls -la dist

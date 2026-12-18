@@ -63,7 +63,9 @@ Privacy & Security. There is also a `.zip` of the app.
 `./install.sh`. It installs to `~/.local` and adds a desktop menu entry. No
 root access is needed.
 
-Each release also has a `SHA256SUMS` file.
+Each release also has a `SHA256SUMS` file. The installers include the helper
+and the helper's shared libraries, so you do not need to install FFmpeg or
+libao to run a release build.
 
 ## Requirements
 
