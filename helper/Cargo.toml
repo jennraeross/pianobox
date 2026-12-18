@@ -1,0 +1,19 @@
+[package]
+name = "pianobox-helper"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone crate, not part of the app build yet. See docs/rust-helper-plan.md.
+
+[lib]
+name = "pianobox_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pianobar"
+path = "src/main.rs"
+
+[dependencies]
+blowfish = "0.10"
+hex = "0.4"

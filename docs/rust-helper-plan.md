@@ -104,9 +104,9 @@ helper as the default until Phase 6.
 
 ### Phase 0: Setup and fixtures (about 1 day)
 
-- Merge the decode spike tool to `main` (or keep it on a tools branch).
-- Create branch `rust-helper` and crate `helper/` (standalone package, not
-  in the app build yet).
+- Start branch `rust-helper` from the spike branch, so the decode tool and
+  this plan come along. Merge it to `main` when the helper is cut over.
+- Create crate `helper/` (standalone package, not in the app build yet).
 - Build the fake Pandora server and control-transcript runner as test
   fixtures.
 - Record the C helper's outputs on the fake server for a first scenario
@@ -188,22 +188,20 @@ helper as the default until Phase 6.
 | `rust-anything` C workflow is awkward for our files | Low | It is optional per function; fall back to hand-written golden tests |
 | Big-bang regression on cut-over | Low | Control protocol stays v1; `PIANOBAR_HELPER` switches back to C; do not delete the C helper until the new one has shipped and worked |
 
-## Decisions to confirm before we start
+## Decisions (confirmed)
 
-1. **Crate layout.** A standalone crate `helper/` first (no app changes),
-   or a workspace with a shared protocol crate now? My pick: standalone
-   first; share types later only if the protocol changes again.
-2. **Binary name.** Keep the helper binary named `pianobar` (zero app
-   changes) or rename to `pianobox-helper` (update `main.rs` and scripts)?
-   My pick: keep `pianobar` until cut-over, then rename.
+1. **Crate layout.** Standalone crate `helper/` first (no app changes).
+   Share protocol types later only if the protocol changes again.
+2. **Binary name.** Keep the helper binary named `pianobar` until cut-over,
+   then rename.
 3. **Pause/resume and seeking.** Download the whole song to memory and pause
-   locally (simple, no reconnects; needs re-fetch only after an error), or
-   copy pianobar's model of reconnect and seek? My pick: download to memory.
-4. **Terminal UI.** Drop it (the app is the UI). Confirm no one uses the
-   helper's terminal mode. My pick: drop.
-5. **Stream URL hook.** Add a debug env var to the C helper (on the spike
-   branch) to print the stream URL, so you can test real streams with
-   `spikes/audio-decode/try-url.sh`. Useful before Phase 4 starts.
+   locally. No network reconnect or seek. Re-fetch only after an error.
+4. **Terminal UI.** Drop it. The app is the UI.
+5. **Stream URL hook.** Add it. A debug env var `PIANOBOX_PRINT_STREAM_URL`
+   makes the C helper print the stream URL to stderr. Nothing changes when
+   the variable is unset. Add it as patch `0006` in Phase 0 and test it
+   against the fake server's stream URL. Then real streams can be tested
+   with `spikes/audio-decode/try-url.sh`.
 
 ## Rough total
 
