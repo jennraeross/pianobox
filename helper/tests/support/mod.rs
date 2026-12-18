@@ -2,7 +2,7 @@
 //!
 //! Serves partner/user login, station list, playlist and any method a test
 //! adds to `rpc_response`, over TLS (RPC) and plain HTTP (audio, and RPC for
-//! the C helper's PIANOBOX_RPC_HTTP_PORT test hook).
+//! the PIANOBOX_RPC_HTTP_PORT test hook).
 
 use std::fs;
 use std::io::{BufReader, Read, Write};

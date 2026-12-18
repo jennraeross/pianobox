@@ -4,9 +4,8 @@
 //! By default this runs the Rust helper binary built by cargo and compares its
 //! output with `tests/golden/control-basic.jsonl`.
 //!
-//! To re-record the golden file with the C helper:
-//!   PIANOBOX_HELPER_BIN=$PWD/../target/pianobar/pianobar PIANOBOX_UPDATE_GOLDEN=1 \
-//!     cargo test --test control_transcript -- --nocapture
+//! To update a golden file, set `PIANOBOX_UPDATE_GOLDEN=1` when you run the
+//! test. Set `PIANOBOX_HELPER_BIN` to test a different helper binary.
 
 mod support;
 
@@ -111,8 +110,7 @@ fn run_scenario(
         .arg(&cfg)
         .arg("--control")
         .arg("stdio")
-        // Test hook from patches/pianobar/0006-test-hooks.patch: the C helper
-        // sends non-TLS RPC requests to this port instead of port 80.
+        // Test hook: send non-TLS RPC requests to this port instead of port 80.
         .env("PIANOBOX_RPC_HTTP_PORT", fake.fixture.audio_port.to_string())
         // Transcript tests use the silent clock so they do not need an audio
         // device and stay fast. Audio decode is tested in audio_test.rs.

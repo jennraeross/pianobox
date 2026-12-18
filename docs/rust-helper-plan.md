@@ -1,6 +1,6 @@
 # Plan: Rust helper to replace the C pianobar helper
 
-Status: draft for review (spike branch).
+Status: implemented on branch `rust-helper`. The old C helper is removed.
 Related: `spikes/audio-decode/` (decoder test tool), `docs/control-protocol.md`.
 
 ## Goal
@@ -169,12 +169,12 @@ helper as the default until Phase 6.
 - Exit: release workflow passes; clean-system runs play music; sizes
   recorded.
 
-### Phase 6: Remove the old helper (after a release or two)
+### Phase 6: Remove the old helper (done)
 
-- Delete `patches/`, `third_party/pianobar`, `scripts/build-pianobar.sh`,
-  and the bundling scripts that are no longer needed.
-- Decide on optional cleanup: put the helper in-process as a library in the
-  app (one binary, no stdio pipe). Not required for the first cut-over.
+- Deleted `patches/`, `third_party/pianobar`, `scripts/build-pianobar.sh`,
+  and the old macOS helper bundling script.
+- Optional cleanup not done: put the helper in-process as a library in the
+  app (one binary, no stdio pipe).
 
 ## Risks
 
@@ -211,9 +211,6 @@ bundled FFmpeg or libao, and no plugin gap.
 
 ## Rollback
 
-- Every phase is on branch `rust-helper`; `main` keeps releasing from the C
-  helper until Phase 5 is done.
-- At cut-over, `PIANOBAR_HELPER=/path/to/old/pianobar` brings back the old
-  helper.
-- Deleting the C helper (Phase 6) waits until the Rust helper has passed a
-  real-account pass and shipped in a release.
+- `PIANOBAR_HELPER=/path/to/other/pianobar` selects a different helper
+  binary.
+- Before Phase 6, `main` kept the C helper for rollback. It is now removed.

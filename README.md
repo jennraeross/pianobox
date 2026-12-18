@@ -1,8 +1,8 @@
 # Pianobox
 
-Pianobox is a desktop app for Pandora radio. It is a friendly front end for
-[pianobar](https://6xq.net/pianobar/), written in Rust with
-[egui](https://github.com/emilk/egui). It works on macOS and Linux.
+Pianobox is a desktop app for Pandora radio. It is written in Rust with
+[egui](https://github.com/emilk/egui), and it uses a small Rust helper
+process for Pandora and audio playback. It works on macOS and Linux.
 
 Website: <https://jennraeross.github.io/pianobox/>
 
@@ -77,17 +77,16 @@ binary. You do not need to install FFmpeg or libao to run a release build.
 
 ## Build the helper
 
-The helper is a standalone Rust crate in `helper/`. It speaks the same
-JSON-lines control protocol as the old patched pianobar helper. It uses
-`cpal` for audio output and `syom` plus `symphonia` for decoding.
+The helper is a standalone Rust crate in `helper/`. It speaks the
+JSON-lines control protocol. It uses `cpal` for audio output and `syom` plus
+`symphonia` for decoding.
 
 ```sh
 cargo build --release --locked --manifest-path helper/Cargo.toml --bin pianobar
 ```
 
-The helper is written to `helper/target/release/pianobar`. The old C helper
-and `scripts/build-pianobar.sh` are still in the tree for rollback. See
-`docs/rust-helper-plan.md` for the full plan.
+The helper is written to `helper/target/release/pianobar`. See
+`docs/rust-helper-plan.md` for the design notes.
 
 ## Run the app
 
@@ -111,7 +110,7 @@ sidebar. This stops the helper. `Save and connect` writes the config and starts
 the helper again.
 
 `--helper PATH` and the `PIANOBAR_HELPER` environment variable change the helper
-binary path. Point `PIANOBAR_HELPER` at the old C helper to roll back.
+binary path.
 
 ## Using Pianobox
 
@@ -204,7 +203,6 @@ the mock.
 - `docs/control-protocol.md`: the JSON-lines control protocol between Pianobox
   and the helper.
 - `helper/`: Rust helper crate (Pandora client, control channel and audio).
-- `patches/pianobar/`: patch series for the old C pianobar helper.
 - `src/`: app, UI panels, theme, worker, media keys and control client.
 - `src/bin/mock_helper.rs`: mock helper for tests.
 - `tests/`: end-to-end tests against the mock helper.
@@ -234,9 +232,7 @@ Pianobox uses these third-party parts:
 - The Rust helper uses open-source crates. Most are MIT or Apache-2.0; some use
   ISC or other permissive licenses. `symphonia` is MPL-2.0. `helper/Cargo.lock`
   lists all helper crates and their exact versions.
-- The old C helper is based on pianobar, which is MIT-licensed. Its optional
-  build uses libao (GPL-2.0-or-later) and FFmpeg (LGPL-2.1-or-later by default;
-  some builds enable GPL parts).
+- Pianobox is inspired by pianobar, which is MIT-licensed.
 - souvlaki is MIT-licensed.
 
 If Pianobox ships the helper, publish the helper source in `helper/` and
