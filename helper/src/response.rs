@@ -8,6 +8,12 @@ use crate::error::PianoReturn;
 use crate::request::{AudioFormat, AudioQuality, Rating};
 use serde_json::Value;
 
+/// Check the `stat` envelope. Use `login_step1 = true` for `auth.userLogin`
+/// replies so a bad password maps to `InvalidLogin` like C.
+pub fn check_reply(body: &str, login_step1: bool) -> Result<Value, PianoReturn> {
+    ok_result(body, login_step1)
+}
+
 fn ok_result(body: &str, login_step1: bool) -> Result<Value, PianoReturn> {
     let root: Value = serde_json::from_str(body).map_err(|_| PianoReturn::InvalidResponse)?;
     let stat = root
@@ -206,6 +212,12 @@ fn parse_station(v: &Value) -> Station {
         is_quick_mix: bool_field(v, "isQuickMix", false),
         use_quick_mix: false,
     }
+}
+
+/// Parse the station object returned by `station.createStation`.
+pub fn parse_created_station(body: &str) -> Result<Station, PianoReturn> {
+    let result = ok_result(body, false)?;
+    Ok(parse_station(&result))
 }
 
 pub fn parse_station_list(body: &str) -> Result<Vec<Station>, PianoReturn> {

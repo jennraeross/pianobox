@@ -2,6 +2,7 @@
 //!
 //! Work in progress. See `docs/rust-helper-plan.md`.
 
+pub mod client;
 pub mod config;
 pub mod crypto;
 pub mod error;
