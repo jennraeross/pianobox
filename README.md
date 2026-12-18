@@ -4,6 +4,8 @@ Pianobox is a desktop app for Pandora radio. It is a friendly front end for
 [pianobar](https://6xq.net/pianobar/), written in Rust with
 [egui](https://github.com/emilk/egui). It works on macOS and Linux.
 
+Website: <https://jennraeross.github.io/pianobox/>
+
 ![Pianobox main window](docs/screenshots/main.png)
 
 ## Features

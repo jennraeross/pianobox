@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pianobox — Pandora radio on your desktop</title>
+    <meta
+      name="description"
+      content="Pianobox is a desktop app for Pandora radio. A friendly front end for pianobar, written in Rust with egui. Works on macOS and Linux."
+    />
+    <meta property="og:title" content="Pianobox — Pandora radio on your desktop" />
+    <meta
+      property="og:description"
+      content="A friendly desktop app for Pandora radio, powered by pianobar. Written in Rust."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="screenshots/main.png" />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="#top" aria-label="Pianobox home">
+          <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+            <defs>
+              <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#6b7cff" />
+                <stop offset="1" stop-color="#9a6bff" />
+              </linearGradient>
+            </defs>
+            <rect width="40" height="40" rx="12" fill="url(#brandGrad)" />
+            <rect x="10" y="18" width="3.4" height="12" rx="1.7" fill="#fff" />
+            <rect x="16.2" y="12" width="3.4" height="18" rx="1.7" fill="#fff" />
+            <rect x="22.4" y="8" width="3.4" height="22" rx="1.7" fill="#fff" />
+            <rect x="28.6" y="15" width="3.4" height="15" rx="1.7" fill="#fff" />
+          </svg>
+          <span>Pianobox</span>
+        </a>
+        <nav class="nav" aria-label="Main">
+          <a href="#features">Features</a>
+          <a href="#screenshots">Screenshots</a>
+          <a href="#install">Install</a>
+          <a class="nav-github" href="https://github.com/jennraeross/pianobox">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="hero-glow" aria-hidden="true"></div>
+        <div class="container">
+          <p class="eyebrow">Desktop app for Pandora radio</p>
+          <h1>Your music,<br />in a window you like.</h1>
+          <p class="lede">
+            Pianobox is a friendly desktop front end for
+            <a href="https://6xq.net/pianobar/">pianobar</a>, written in Rust with
+            egui. Browse your stations, manage seeds and mix, and control
+            playback from the keyboard. Works on macOS and Linux.
+          </p>
+          <div class="hero-actions">
+            <a class="button primary" href="https://github.com/jennraeross/pianobox">
+              View on GitHub
+            </a>
+            <a class="button ghost" href="#install">How to install</a>
+          </div>
+          <figure class="hero-shot">
+            <img
+              src="screenshots/main.png"
+              width="1400"
+              height="910"
+              alt="Pianobox main window: sidebar with stations, Now Playing card with album art, controls, up next queue and history."
+            />
+          </figure>
+          <p class="fineprint">
+            Screenshots use the built-in mock helper and example data.
+          </p>
+        </div>
+      </section>
+
+      <section id="features" class="section">
+        <div class="container">
+          <h2>Everything you need to listen</h2>
+          <p class="section-lede">
+            A clean, dark player on top of pianobar. All station, rating and
+            account actions go to your Pandora account through the helper.
+          </p>
+          <div class="features">
+            <article class="card">
+              <h3>Now Playing</h3>
+              <p>
+                Album art, track details, a progress bar, play and pause, next,
+                Love, Ban, Tired and a volume slider.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Stations and genres</h3>
+              <p>
+                Add a station by search, browse Pandora's genre stations, or add
+                a shared station by its ID. Rename or delete stations too.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Manage station</h3>
+              <p>
+                See and remove artist seeds, song seeds and feedback. Pick a
+                station mode. For QuickMix, choose which stations play.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Track actions</h3>
+              <p>
+                Bookmark a song or artist. Start a new station from the current
+                song or artist. Ask Pandora why a track was picked.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Compact player</h3>
+              <p>
+                A small player bar for the corner of your screen, with art,
+                play and pause, next, Love and progress. One click returns to the
+                full window.
+              </p>
+            </article>
+            <article class="card">
+              <h3>Media keys</h3>
+              <p>
+                Use your keyboard media keys while Pianobox is open. Play and
+                Pause toggle playback, and Next skips the track.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="screenshots" class="section section-alt">
+        <div class="container">
+          <h2>Take a closer look</h2>
+          <div class="shots">
+            <figure class="shot-card shot-wide">
+              <img
+                src="screenshots/manage-station.png"
+                width="1400"
+                height="910"
+                loading="lazy"
+                alt="Manage station card over the main window, listing artist seeds, song seeds and feedback with Remove buttons."
+              />
+              <figcaption>
+                <strong>Manage station.</strong> Open it from the station menu
+                to remove seeds and feedback, or change the station mode.
+              </figcaption>
+            </figure>
+            <figure class="shot-card shot-present">
+              <img
+                src="screenshots/compact-player.png"
+                width="928"
+                height="264"
+                loading="lazy"
+                alt="Compact player bar showing album art, track title and artist, play and pause, next, Love and expand buttons, and a progress bar."
+              />
+              <figcaption>
+                <strong>Compact player.</strong> A 464×100 bar with a button to
+                return to the full player.
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section id="install" class="section">
+        <div class="container narrow">
+          <h2>Install and run</h2>
+          <p class="section-lede">
+            You need a recent Rust toolchain and the patched pianobar helper.
+          </p>
+
+          <ol class="steps">
+            <li class="card">
+              <h3>1. Get the helper dependencies</h3>
+              <p>On macOS, install FFmpeg 5 and libao:</p>
+              <pre><code>brew install ffmpeg@5 libao</code></pre>
+              <p>
+                On Linux, install the libao and FFmpeg 5 development packages.
+                The Linux build has not been checked yet.
+              </p>
+            </li>
+            <li class="card">
+              <h3>2. Build the helper</h3>
+              <p>
+                Clone the repo, then run the script. It fetches the pinned
+                pianobar source, applies the patch series and builds the helper.
+              </p>
+              <pre><code>git clone https://github.com/jennraeross/pianobox.git
+cd pianobox
+scripts/build-pianobar.sh</code></pre>
+              <p>The helper is written to <code>target/pianobar/pianobar</code>.</p>
+            </li>
+            <li class="card">
+              <h3>3. Run Pianobox</h3>
+              <pre><code>cargo run --release -- --config /path/to/config</code></pre>
+              <p>
+                Omit <code>--config</code> to use
+                <code>~/.config/pianobar/config</code>. On first start, enter
+                your Pandora email and password in the setup screen. Pianobox
+                writes them to the config file with file mode <code>0600</code>.
+              </p>
+            </li>
+          </ol>
+
+          <div class="callout">
+            <h3>Test safely with the mock helper</h3>
+            <p>
+              The repo ships a fake helper for tests and screenshots. It needs
+              no network, no config and no Pandora account, and it never
+              changes your account.
+            </p>
+            <pre><code>cargo build --bin pianobox-mock-helper
+cargo run -- --helper target/debug/pianobox-mock-helper --config /tmp/pianobox-test-config</code></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div>
+          <div class="brand small">
+            <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+              <rect width="40" height="40" rx="12" fill="url(#brandGrad)" />
+              <rect x="10" y="18" width="3.4" height="12" rx="1.7" fill="#fff" />
+              <rect x="16.2" y="12" width="3.4" height="18" rx="1.7" fill="#fff" />
+              <rect x="22.4" y="8" width="3.4" height="22" rx="1.7" fill="#fff" />
+              <rect x="28.6" y="15" width="3.4" height="15" rx="1.7" fill="#fff" />
+            </svg>
+            <span>Pianobox</span>
+          </div>
+          <p class="fineprint">
+            Not affiliated with Pandora. Built on the MIT-licensed pianobar.
+          </p>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/jennraeross/pianobox">GitHub</a>
+          <a href="https://github.com/jennraeross/pianobox#readme">README</a>
+          <a href="https://github.com/jennraeross/pianobox/blob/main/docs/control-protocol.md"
+            >Control protocol</a
+          >
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
