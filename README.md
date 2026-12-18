@@ -1,10 +1,66 @@
 # Pianobox
 
-A desktop frontend for pianobar, written in Rust with egui.
+Pianobox is a desktop app for Pandora radio. It is a friendly front end for
+[pianobar](https://6xq.net/pianobar/), written in Rust with
+[egui](https://github.com/emilk/egui). It works on macOS and Linux.
 
-Status: the redesigned dark UI is in place (main window, setup screen, compact player). The app has a mock helper for safe tests and OS media keys on macOS and Linux. Real media key presses have not been tested, and the Linux build has not been checked yet.
+![Pianobox main window](docs/screenshots/main.png)
+
+## Features
+
+- **Now Playing** with album art, track details, a progress bar, play/pause,
+  next, Love, Ban and Tired, plus a volume slider.
+- **Station list** in the sidebar. Pick a station to start listening.
+- **Station tools**: add a station by search, browse Pandora's genre stations,
+  or add a shared station by its ID. Rename or delete stations too.
+- **Manage station**: see and remove artist seeds, song seeds and feedback.
+  Pick a station mode. For QuickMix, choose which stations play in the mix.
+- **Track actions**: bookmark a song or artist, or start a new station from the
+  current song or artist.
+- **Account settings**: change the explicit content filter and change your
+  login.
+- **Compact player**: a small player bar that stays out of the way, with a
+  button to return to the full window (see below).
+- **Media keys**: use the keyboard media keys while Pianobox is open.
+- **First-run setup**: enter your Pandora email and password in the app. It
+  writes them to your pianobar config with file mode `0600`.
+
+Album art is downloaded from Pandora. If there is no art, or it cannot load,
+Pianobox shows a gradient placeholder.
+
+> The screenshots in this README use the built-in mock helper and example data.
+
+### Compact player
+
+![Compact player](docs/screenshots/compact-player.png)
+
+Press the small button in the top-right corner of the main window to switch to
+the compact player (464×100). It shows the album art, track, play/pause, next,
+Love and progress. Press the expand button, click the art or the title, or
+press Esc to return to the full window.
+
+### Manage station
+
+![Manage station card](docs/screenshots/manage-station.png)
+
+Open this card from the `⋯` button next to any station and choose
+`Manage station`. It lists the artist seeds, song seeds and feedback of the
+station, each with a `Remove` button. For stations other than QuickMix it also
+lists the station modes; click one to select it.
+
+## Requirements
+
+- A recent Rust toolchain (stable).
+- The helper binary (patched pianobar), built with `scripts/build-pianobar.sh`.
+- macOS: `ffmpeg@5` and `libao` (for example `brew install ffmpeg@5 libao`).
+- Linux: libao and FFmpeg 5 development packages. Linux is a target, but the
+  Linux build and media keys have not been checked yet.
 
 ## Build the helper
+
+Pianobox uses a pinned copy of pianobar (2024.12.21) with a small patch series
+that adds a local JSON control channel. The build script fetches the source,
+applies the patches and builds the helper.
 
 macOS:
 
@@ -13,42 +69,65 @@ brew install ffmpeg@5 libao
 scripts/build-pianobar.sh
 ```
 
-Output: `target/pianobar/pianobar`.
-
-See `docs/control-protocol.md` for the JSON-lines control protocol.
+The helper is written to `target/pianobar/pianobar`. See
+`patches/pianobar/README.md` for what each patch does.
 
 ## Run the app
 
 Build the helper first. Then:
 
 ```sh
-cargo run -- --config /path/to/config
+cargo run --release -- --config /path/to/config
 ```
 
-Omit `--config` to use `~/.config/pianobar/config` (`$XDG_CONFIG_HOME/pianobar/config` when set).
+Omit `--config` to use `~/.config/pianobar/config` (`$XDG_CONFIG_HOME/pianobar/config`
+when set). Run `cargo run --release -- --help` to see all options.
 
-On the first start, Pianobox reads `user` and `password` (or `password_command`) from the config file. If it finds no login, it opens a setup screen. Enter your Pandora email and password there. Pianobox writes them to the config file with file mode 0600 and starts the helper. The setup screen keeps other config keys and comments.
+On the first start, Pianobox reads `user` and `password` (or `password_command`)
+from the config file. If it finds no login, it opens a setup screen. Enter your
+Pandora email and password there. Pianobox writes them to the config file with
+file mode `0600` and starts the helper. Other config keys and comments stay as
+they are.
 
-Use the `Login / Change account` button in the sidebar to open the setup screen again. This stops the helper. "Save and connect" writes the config and starts the helper again.
+To change accounts later, use `Login / Change account` at the bottom of the
+sidebar. This stops the helper. `Save and connect` writes the config and starts
+the helper again.
 
-The main window opens at 1280×800. The sidebar has the brand header, the station list and the `Login / Change account` button. Next to `STATIONS` there are two small buttons:
+`--helper PATH` and the `PIANOBAR_HELPER` environment variable change the helper
+binary path.
 
-- `+` adds a station. Type an artist or song name, press Search and pick one match from the list. The `Have a station ID?` link in the same panel adds a shared station by its digits-only id. The `Browse genre stations` link opens Pandora's genre list; pick a genre to add it as a station.
-- The gear button opens Account settings. It shows your Pandora email and the explicit content filter switch. Username and password stay in `Login / Change account`.
+## Using Pianobox
 
-The `⋯` button in a station row opens the station options panel: `Manage station`, `Rename`, `Add music` and `Delete station`. `Add music` searches Pandora and adds the match you pick as a seed to the station. `Manage station` opens a card in the center of the window. It shows the artist seeds, song seeds and feedback of the station, with a `Remove` button on each row. For stations other than QuickMix it also lists the station modes; click a mode to select it. For the QuickMix station, the panel also has `Edit QuickMix`. It lists your other stations with On/Off switches. Tap a row to change it, then press `Save` to update QuickMix on Pandora.
+The main window opens at 1280×800.
 
-The rest of the window shows the current track with album art, progress, play/pause, next and rating buttons, a "Why this track" card, volume, the queue, the history and a media key hint. Below the rating chip there are four small track buttons: `Bookmark song`, `Bookmark artist`, `Station from song` and `Station from artist`. A bookmark shows a short `Done` note in the hint card, and music keys clear it. Album art is downloaded from the cover URL in the track data and shown in the main card, the compact player, the queue and the history. If there is no art, or it cannot load, a gradient placeholder is shown. All station, rating, bookmark and settings actions change your Pandora account. Use the mock helper for tests.
+- **Sidebar**: the brand header, the station list and the `Login / Change account`
+  button. A playing station shows small equalizer bars.
+- **`+` (next to STATIONS)**: add a station. Type an artist or song name, press
+  `Search` and pick a match. The `Have a station ID?` link adds a shared station
+  by its digits-only ID. The `Browse genre stations` link opens Pandora's genre
+  list; pick a genre to add it as a station.
+- **Gear button**: account settings. It shows your Pandora email and the
+  explicit content filter switch. Username and password stay in
+  `Login / Change account`.
+- **`⋯` on a station row**: station options. `Manage station`, `Rename`,
+  `Add music` and `Delete station`. For QuickMix there is also `Edit QuickMix`.
+  `Add music` searches Pandora and adds the match you pick as a seed.
+- **QuickMix**: `Edit QuickMix` lists your other stations with On/Off switches.
+  Tap a row to change it, then press `Save` to update QuickMix on Pandora.
+- **Track buttons**: below the rating chip there are `Bookmark song`,
+  `Bookmark artist`, `Station from song` and `Station from artist`. A bookmark
+  shows a short `Done` note in the hint card.
+- **Why this track**: click the `WHY THIS TRACK` card to ask Pandora why the
+  current track was picked.
+- **Media keys hint**: shows the keyboard shortcuts at the bottom of the window.
 
-The button in the top-right corner (next to the state pill) switches to the compact player (420×100): art, track, play/pause, next, Love and progress. Click the art or the title, or press Esc, to return to the full window.
-
-`PIANOBAR_HELPER` and `--helper PATH` change the helper binary path.
+All station, rating, bookmark and settings actions change your Pandora account.
 
 ## Media keys
 
 Pianobox uses OS media keys through the `souvlaki` crate:
 
-- macOS: the MediaPlayer framework (now playing in Control Center).
+- macOS: the MediaPlayer framework (shows in Control Center).
 - Linux: MPRIS over D-Bus with the zbus backend.
 
 Media keys work while the app is open:
@@ -58,17 +137,25 @@ Media keys work while the app is open:
 - Previous does nothing, because pianobar has no previous-track command.
 
 If the media keys cannot start, the app still works and prints a note to stderr.
+Real media key presses and the Linux build have not been checked yet.
 
-## Mock helper
+## Mock helper (safe testing)
 
-`pianobox-mock-helper` is a fake helper for tests. It speaks the same JSON-lines protocol as the patched helper. It needs no network, no config and no Pandora account, and it never changes your account.
+`pianobox-mock-helper` is a fake helper for tests and screenshots. It speaks the
+same JSON-lines protocol as the patched helper. It needs no network, no config
+and no Pandora account, and it never changes your account.
 
 ```sh
 cargo build --bin pianobox-mock-helper
-cargo run -- --helper target/debug/pianobox-mock-helper --config /path/to/any/file
+cargo run -- --helper target/debug/pianobox-mock-helper --config /tmp/pianobox-test-config
 ```
 
-The mock accepts `--config PATH` and ignores it. It serves three stations with three tracks each, progress updates, rating events, explanations and errors. Love keeps the track. Ban and Tired skip to the next track, like pianobar. It also handles music search, create from search or track, rename, add seed, QuickMix selection, genre stations, station info with seeds, feedback and modes, add shared station, bookmark and account settings. A search with "nothing" in the query returns no matches.
+The mock serves three stations with three tracks each, progress updates, rating
+events, explanations and errors. Love keeps the track. Ban and Tired skip to
+the next track, like pianobar. It also handles music search, create from search
+or track, rename, add seed, QuickMix selection, genre stations, station info
+with seeds, feedback and modes, add shared station, bookmark and account
+settings. A search with "nothing" in the query returns no matches.
 
 Run the tests:
 
@@ -76,33 +163,43 @@ Run the tests:
 cargo test
 ```
 
-The tests cover config read/write, media key mapping and a full client session against the mock helper.
+The tests cover config read/write, media key mapping and full client sessions
+against the mock helper.
 
 ## Run the Rust probe
 
-Build the helper first. Then:
+`pianobox-probe` is a small command-line client for the helper. It logs in,
+pauses, reads the state and shuts down. Add `--full` to also test volume,
+station switch, next, play, pause and explain. The probe never sends `rate`.
 
 ```sh
 cargo build --bin pianobox-probe
 target/debug/pianobox-probe --config /path/to/config
 ```
 
-Omit `--config` to use pianobar's default config.
+Omit `--config` to use pianobar's default config. Use `--trace PATH` to save
+incoming JSON lines. `--helper PATH` selects the helper binary;
+`pianobox-probe --helper target/debug/pianobox-mock-helper --full` runs against
+the mock.
 
-The default probe logs in, pauses, reads the state and shuts down. Add `--full` to also test volume, station switch, next, play, pause and explain. The probe never sends `rate`. Use `--trace PATH` to save incoming JSON lines. `--helper PATH` selects the helper binary; `pianobox-probe --helper target/debug/pianobox-mock-helper --full` runs against the mock.
+## Development
 
-## Plan
-
-- UI: egui + eframe.
-- Backend: patch series on pinned pianobar, talking over a local control channel.
-- v1 targets: macOS and Linux.
-- Next: test real media keys and the Linux build.
+- `docs/control-protocol.md`: the JSON-lines control protocol between Pianobox
+  and the helper.
+- `patches/pianobar/`: patch series for the pinned pianobar helper.
+- `src/`: app, UI panels, theme, worker, media keys and control client.
+- `src/bin/mock_helper.rs`: mock helper for tests.
+- `tests/`: end-to-end tests against the mock helper.
 
 ## Licenses
 
+Pianobox uses these third-party parts:
+
 - pianobar is MIT-licensed. Keep its copyright and permission notice.
-- libao is GPL-2.0-or-later. A distributed helper linked to libao carries GPL duties.
+- libao is GPL-2.0-or-later. A distributed helper linked to libao carries GPL
+  duties.
 - FFmpeg is LGPL-2.1-or-later by default. Some builds enable GPL parts.
 - souvlaki is MIT-licensed.
 
-If Pianobox ships the helper, publish the helper source (pinned pianobar, our patch and build scripts) and include all notices.
+If Pianobox ships the helper, publish the helper source (pinned pianobar, the
+patch series and build scripts) and include all notices.
