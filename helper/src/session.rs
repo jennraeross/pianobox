@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::audio::{AudioPlayer, PlayerEvent, volume_gain};
 use crate::client::{Client, ClientError};
 use crate::config::Config;
 use crate::error::PianoReturn;
@@ -62,11 +63,20 @@ pub struct Session {
     elapsed_base: u32,
     started_at: Option<Instant>,
     last_progress_at: Option<Instant>,
+    player: Option<AudioPlayer>,
+    use_audio: bool,
     exited: bool,
 }
 
 impl Session {
+    /// Use real audio output unless `PIANOBOX_SILENT_AUDIO` is set (used by
+    /// transcript tests, which only check the control protocol).
     pub fn new(client: Client, config: Config) -> Self {
+        let use_audio = std::env::var_os("PIANOBOX_SILENT_AUDIO").is_none();
+        Self::with_audio(client, config, use_audio)
+    }
+
+    pub fn with_audio(client: Client, config: Config, use_audio: bool) -> Self {
         let volume = config.volume.clamp(VOLUME_MIN as i32, VOLUME_MAX as i32) as i64;
         Self {
             client,
@@ -84,6 +94,8 @@ impl Session {
             elapsed_base: 0,
             started_at: None,
             last_progress_at: None,
+            player: None,
+            use_audio,
             exited: false,
         }
     }
@@ -285,9 +297,62 @@ impl Session {
 
     // ---- event loop steps ----
 
+    fn stop_player(&mut self) {
+        if let Some(player) = self.player.take() {
+            player.stop();
+        }
+    }
+
+    fn update_player_gain(&self) {
+        if let (Some(player), Some(song)) = (&self.player, self.playlist.front()) {
+            player.set_gain(volume_gain(
+                self.volume,
+                song.file_gain,
+                self.config.gain_mul,
+            ));
+        }
+    }
+
+    fn poll_audio<W: Write>(&mut self, out: &mut Output<W>) {
+        let mut events = Vec::new();
+        if let Some(player) = &self.player {
+            while let Some(ev) = player.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                PlayerEvent::Started => {
+                    if self.mode == Mode::Waiting {
+                        self.mode = Mode::Playing;
+                        self.elapsed_base = 0;
+                        self.started_at = Some(Instant::now());
+                        self.last_progress_at = None;
+                    }
+                }
+                PlayerEvent::Finished => {
+                    if self.mode == Mode::Waiting || self.mode == Mode::Playing {
+                        self.mode = Mode::Finished;
+                        self.paused = false;
+                    }
+                }
+                PlayerEvent::Error(message) => {
+                    self.stop_player();
+                    Self::emit_error(out, format!("player: {message}"));
+                    self.next_station = None;
+                    if self.mode == Mode::Waiting || self.mode == Mode::Playing {
+                        self.mode = Mode::Finished;
+                        self.paused = false;
+                    }
+                }
+            }
+        }
+    }
+
     /// Make progress on track changes and playlist loads.
     pub fn advance<W: Write>(&mut self, out: &mut Output<W>) {
         if self.mode == Mode::Finished {
+            self.stop_player();
             // songfinish
             self.emitted_songfinish(out);
             // dead: move current track to history, refill, start next
@@ -354,21 +419,44 @@ impl Session {
         self.elapsed_base = 0;
         self.started_at = Some(Instant::now());
         self.last_progress_at = None;
+        self.stop_player();
+        if self.use_audio {
+            let preferred = if self.config.sample_rate > 0 {
+                Some(self.config.sample_rate)
+            } else {
+                None
+            };
+            let url = song.audio_url.clone().unwrap_or_default();
+            self.player = Some(AudioPlayer::start(
+                url,
+                self.volume,
+                song.file_gain,
+                self.config.gain_mul,
+                self.config.timeout,
+                preferred,
+            ));
+        }
     }
 
     /// Call once per loop pass: progress events and the end of a track.
     pub fn tick<W: Write>(&mut self, out: &mut Output<W>) {
-        if self.exited || self.playlist.is_empty() {
+        if self.exited {
             return;
         }
-        if self.mode == Mode::Waiting {
+        if self.use_audio {
+            self.poll_audio(out);
+        }
+        if self.playlist.is_empty() {
+            return;
+        }
+        if !self.use_audio && self.mode == Mode::Waiting {
             if self.started_at.map(|t| t.elapsed() >= Duration::from_millis(25)).unwrap_or(true) {
                 self.mode = Mode::Playing;
             }
         }
         if self.mode == Mode::Playing && !self.paused {
             let duration = self.playlist.front().map(|s| s.length).unwrap_or(0);
-            if duration > 0 && self.elapsed() >= duration {
+            if !self.use_audio && duration > 0 && self.elapsed() >= duration {
                 self.mode = Mode::Finished;
             } else {
                 let due = match self.last_progress_at {
@@ -393,6 +481,7 @@ impl Session {
         if self.exited {
             return;
         }
+        self.stop_player();
         self.exited = true;
         Self::emit_event(out, "exited", json!({ "reason": "stdin_closed" }));
     }
@@ -462,6 +551,7 @@ impl Session {
             "delete_station" => self.cmd_delete_station(out, id, &req),
             "shutdown" => {
                 Self::reply_ok(out, id);
+                self.stop_player();
                 Self::emit_event(out, "exited", json!({ "reason": "shutdown" }));
                 self.exited = true;
             }
@@ -511,6 +601,9 @@ impl Session {
                 self.started_at = Some(Instant::now());
             }
             self.paused = pause;
+            if let Some(player) = &self.player {
+                player.set_paused(pause);
+            }
         }
         Self::reply_ok(out, id);
         self.emit_playback_changed(out);
@@ -535,6 +628,7 @@ impl Session {
             return;
         };
         self.volume = vol.clamp(VOLUME_MIN, VOLUME_MAX);
+        self.update_player_gain();
         Self::reply_ok(out, id);
         self.emit_playback_changed(out);
         self.emit_state(out, false);

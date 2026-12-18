@@ -16,8 +16,12 @@ path = "src/main.rs"
 
 [dependencies]
 blowfish = "0.10"
+cpal = "0.18"
 hex = "0.4"
+rubato = "5.1"
 serde_json = "1"
+symphonia = { version = "0.6.1", features = ["mp3"] }
+syom = "0.10.3"
 ureq = "3"
 
 [dev-dependencies]

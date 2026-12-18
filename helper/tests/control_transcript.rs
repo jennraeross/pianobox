@@ -114,6 +114,9 @@ fn run_scenario(
         // Test hook from patches/pianobar/0006-test-hooks.patch: the C helper
         // sends non-TLS RPC requests to this port instead of port 80.
         .env("PIANOBOX_RPC_HTTP_PORT", fake.fixture.audio_port.to_string())
+        // Transcript tests use the silent clock so they do not need an audio
+        // device and stay fast. Audio decode is tested in audio_test.rs.
+        .env("PIANOBOX_SILENT_AUDIO", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
