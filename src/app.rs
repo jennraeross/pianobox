@@ -44,7 +44,46 @@ struct SetupState {
 struct MainAction {
     commands: Vec<Command>,
     open_setup: bool,
+    open_lyrics: bool,
     compact: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LyricsKey {
+    title: String,
+    artist: String,
+    album: String,
+    duration: i64,
+}
+
+impl LyricsKey {
+    fn from_track(track: &Track) -> Self {
+        Self {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration: track.duration,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LyricLine {
+    time_ms: Option<u64>,
+    text: String,
+}
+
+enum LyricsStatus {
+    Loading,
+    Ready(Vec<LyricLine>),
+    Unavailable(String),
+}
+
+struct LyricsState {
+    key: LyricsKey,
+    status: LyricsStatus,
+    scroll: f32,
+    follow: bool,
 }
 
 #[derive(Default)]
@@ -75,6 +114,10 @@ pub struct PianoboxApp {
     covers: HashMap<String, CoverState>,
     cover_tx: Sender<(String, Option<egui::ColorImage>)>,
     cover_rx: Receiver<(String, Option<egui::ColorImage>)>,
+    lyrics_open: bool,
+    lyrics: Option<LyricsState>,
+    lyrics_tx: Sender<(LyricsKey, Result<Vec<LyricLine>, String>)>,
+    lyrics_rx: Receiver<(LyricsKey, Result<Vec<LyricLine>, String>)>,
     state: Option<State>,
     volume: i32,
     explanation: Option<String>,
@@ -100,6 +143,7 @@ impl PianoboxApp {
             Err(error) => (LoginConfig::default(), Some(format!("{error:#}"))),
         };
         let (cover_tx, cover_rx) = std::sync::mpsc::channel();
+        let (lyrics_tx, lyrics_rx) = std::sync::mpsc::channel();
         #[cfg(target_os = "windows")]
         let (media_tx, media_rx) = std::sync::mpsc::channel();
         let mut app = Self {
@@ -118,6 +162,10 @@ impl PianoboxApp {
             covers: HashMap::new(),
             cover_tx,
             cover_rx,
+            lyrics_open: false,
+            lyrics: None,
+            lyrics_tx,
+            lyrics_rx,
             state: None,
             volume: 0,
             explanation: None,
@@ -211,6 +259,8 @@ impl PianoboxApp {
         self.notice = None;
         self.sidebar_panel = None;
         self.manage = None;
+        self.lyrics_open = false;
+        self.lyrics = None;
         self.panel_scroll = 0.0;
         self.station_scroll = 0.0;
         self.queue_scroll = 0.0;
@@ -236,6 +286,8 @@ impl PianoboxApp {
         self.last_error = None;
         self.sidebar_panel = None;
         self.manage = None;
+        self.lyrics_open = false;
+        self.lyrics = None;
         let login = config::load_login(&self.config_path).unwrap_or_default();
         self.open_setup(&login, None, true);
     }
@@ -385,6 +437,45 @@ impl PianoboxApp {
         }
         self.last_error = None;
         self.notice = Some(message);
+    }
+
+    fn poll_lyrics(&mut self) {
+        while let Ok((key, result)) = self.lyrics_rx.try_recv() {
+            if let Some(lyrics) = self.lyrics.as_mut() {
+                if lyrics.key == key {
+                    lyrics.status = match result {
+                        Ok(lines) => {
+                            if lines.iter().all(|line| line.time_ms.is_none()) {
+                                lyrics.follow = false;
+                            }
+                            LyricsStatus::Ready(lines)
+                        }
+                        Err(message) => LyricsStatus::Unavailable(message),
+                    };
+                }
+            }
+        }
+    }
+
+    /// Start a lyrics lookup for this track, unless it is already loaded.
+    fn ensure_lyrics(&mut self, ctx: &egui::Context, track: &Track) {
+        let key = LyricsKey::from_track(track);
+        if self.lyrics.as_ref().is_some_and(|lyrics| lyrics.key == key) {
+            return;
+        }
+        self.lyrics = Some(LyricsState {
+            key: key.clone(),
+            status: LyricsStatus::Loading,
+            scroll: 0.0,
+            follow: true,
+        });
+        let tx = self.lyrics_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = fetch_lyrics(&key);
+            let _ = tx.send((key, result));
+            ctx.request_repaint();
+        });
     }
 
     fn poll_covers(&mut self, ctx: &egui::Context) {
@@ -620,7 +711,7 @@ impl PianoboxApp {
         self.draw_volume(ui, &painter, volume, state.as_ref(), action);
         self.draw_hint(&painter, hint);
         self.draw_queue(ui, &painter, queue_card, state.as_ref());
-        self.draw_history(ui, &painter, history_card, state.as_ref());
+        self.draw_history(ui, &painter, history_card, state.as_ref(), action);
         if self.manage.is_some() {
             panels::draw_manage_overlay(
                 ui,
@@ -630,6 +721,7 @@ impl PianoboxApp {
                 &mut action.commands,
             );
         }
+        self.draw_lyrics_overlay(ui, &painter, screen, state.as_ref());
     }
 
     fn draw_sidebar(
@@ -1307,6 +1399,53 @@ impl PianoboxApp {
                 }
                 by += button_h + 6.0;
             }
+            // Lyrics button.
+            let label = "Lyrics";
+            let font = theme::semi(11.5);
+            let width = theme::text_width(painter, label, &font) + 20.0;
+            let button = Rect::from_min_size(pos2(info_x, by), vec2(width, button_h));
+            let response = ui.interact(
+                button,
+                ui.scope_id().with("track-action-lyrics"),
+                Sense::click(),
+            );
+            let hovered = can_control && response.hovered();
+            theme::card(
+                painter,
+                button,
+                12.0,
+                if hovered {
+                    theme::BUTTON_HOVER
+                } else {
+                    theme::BUTTON
+                },
+                Some(if hovered {
+                    theme::STROKE_ACTIVE
+                } else {
+                    theme::STROKE_BUTTON
+                }),
+            );
+            theme::text(
+                painter,
+                button.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font,
+                if !can_control {
+                    theme::TEXT_MUTED
+                } else if hovered {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_SOFT
+                },
+            );
+            if can_control {
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    action.open_lyrics = true;
+                }
+            }
+            by += button_h + 6.0;
             flow_y = by - 6.0;
         }
 
@@ -1618,7 +1757,10 @@ impl PianoboxApp {
                 response
             };
             if can_control && response.clicked() && !(kind == Rating::Love && rating == 1) {
-                action.commands.push(Command::Rate { rating: kind });
+                action.commands.push(Command::Rate {
+                    rating: kind,
+                    history_index: None,
+                });
             }
         }
     }
@@ -1958,10 +2100,11 @@ impl PianoboxApp {
 
     fn draw_history(
         &mut self,
-        ui: &egui::Ui,
+        ui: &mut egui::Ui,
         painter: &egui::Painter,
         rect: Rect,
         state: Option<&State>,
+        action: &mut MainAction,
     ) {
         theme::card(painter, rect, 24.0, theme::CARD, Some(theme::STROKE_CARD));
         theme::text(
@@ -2012,6 +2155,7 @@ impl PianoboxApp {
         self.history_scroll =
             Self::scroll_with_wheel(ui, list_rect, self.history_scroll, max_scroll);
 
+        let can_control = state.is_some_and(|s| s.logged_in);
         let clip = painter.with_clip_rect(list_rect);
         for (index, track) in history.iter().enumerate() {
             let y = list_rect.top() + index as f32 * step - self.history_scroll;
@@ -2026,7 +2170,7 @@ impl PianoboxApp {
                     theme::gradient_rect(&clip, thumb, 10.0, &colors, Gradient::Vertical);
                 }
             }
-            let text_w = rect.width() - 76.0 - 24.0 - 26.0;
+            let text_w = rect.width() - 76.0 - 24.0 - 46.0;
             theme::wrapped(
                 &clip,
                 pos2(rect.left() + 76.0, y + 2.0),
@@ -2050,13 +2194,49 @@ impl PianoboxApp {
                 Some(15.0),
                 0.0,
             );
-            if track.rating == 1 {
-                theme::heart(
-                    &clip,
-                    pos2(rect.right() - 30.0, y + 19.0),
-                    12.0,
-                    theme::LOVED_HEART,
+            let loved = track.rating == 1;
+            let love_rect = Rect::from_min_size(
+                pos2(rect.right() - 52.0, y + 2.0),
+                Vec2::splat(32.0),
+            );
+            let response = ui.interact(
+                love_rect,
+                ui.scope_id().with(("history-love", index)),
+                Sense::click(),
+            );
+            let hovered = can_control && response.hovered();
+            if hovered && !loved {
+                clip.circle_filled(
+                    love_rect.center(),
+                    16.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 18),
                 );
+            }
+            let heart_color = if loved {
+                theme::LOVED_HEART
+            } else if !can_control {
+                theme::TEXT_DIM
+            } else if hovered {
+                theme::LOVED_TEXT
+            } else {
+                theme::TEXT_MUTED
+            };
+            theme::heart(&clip, love_rect.center(), 13.0, heart_color);
+            let response = response.on_hover_text(if loved {
+                "Loved"
+            } else {
+                "Love this track"
+            });
+            let response = if can_control {
+                response.on_hover_cursor(egui::CursorIcon::PointingHand)
+            } else {
+                response
+            };
+            if can_control && response.clicked() && !loved {
+                action.commands.push(Command::Rate {
+                    rating: Rating::Love,
+                    history_index: Some(index),
+                });
             }
             if index + 1 < history.len() {
                 clip.rect_filled(
@@ -2068,6 +2248,289 @@ impl PianoboxApp {
                     theme::DIVIDER,
                 );
             }
+        }
+    }
+
+    fn draw_lyrics_overlay(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        screen: Rect,
+        state: Option<&State>,
+    ) {
+        if !self.lyrics_open {
+            return;
+        }
+        let track = state.and_then(|state| state.track.clone());
+        if let Some(track) = &track {
+            self.ensure_lyrics(ui.ctx(), track);
+        }
+        let elapsed_ms = state
+            .map(|state| state.playback.elapsed.max(0) as u64 * 1000)
+            .unwrap_or(0);
+
+        painter.rect_filled(
+            screen,
+            0.0,
+            Color32::from_rgba_unmultiplied(4, 6, 12, 190),
+        );
+        let backdrop = ui.interact(
+            screen,
+            ui.scope_id().with("lyrics-backdrop"),
+            Sense::click(),
+        );
+
+        let card = Rect::from_center_size(
+            screen.center(),
+            vec2(
+                720.0_f32.min(screen.width() - 48.0),
+                640.0_f32.min(screen.height() - 48.0),
+            ),
+        );
+        theme::card(
+            painter,
+            card,
+            24.0,
+            theme::SIDEBAR,
+            Some(theme::STROKE_CARD),
+        );
+        theme::text(
+            painter,
+            pos2(card.left() + 28.0, card.top() + 26.0),
+            Align2::LEFT_TOP,
+            "LYRICS",
+            theme::semi(10.5),
+            theme::TEXT_MUTED,
+        );
+        let title = track
+            .as_ref()
+            .map(|track| track.title.as_str())
+            .unwrap_or("No track playing");
+        theme::wrapped(
+            painter,
+            pos2(card.left() + 28.0, card.top() + 46.0),
+            title,
+            theme::bold(22.0),
+            theme::TEXT_STRONG,
+            card.width() - 220.0,
+            1,
+            Some(26.0),
+            0.0,
+        );
+        let artist = track
+            .as_ref()
+            .map(|track| track.artist.as_str())
+            .unwrap_or("");
+        theme::text(
+            painter,
+            pos2(card.left() + 28.0, card.top() + 78.0),
+            Align2::LEFT_TOP,
+            artist,
+            theme::regular(13.0),
+            theme::TEXT_MUTED,
+        );
+
+        let mut close = false;
+        let close_rect = Rect::from_min_size(
+            pos2(card.right() - 100.0, card.top() + 24.0),
+            vec2(72.0, 32.0),
+        );
+        let response = ui.interact(
+            close_rect,
+            ui.scope_id().with("lyrics-close"),
+            Sense::click(),
+        );
+        let hovered = response.hovered();
+        theme::card(
+            painter,
+            close_rect,
+            10.0,
+            if hovered {
+                theme::BUTTON_HOVER
+            } else {
+                theme::BUTTON
+            },
+            Some(if hovered {
+                theme::STROKE_ACTIVE
+            } else {
+                theme::STROKE_BUTTON
+            }),
+        );
+        theme::text(
+            painter,
+            close_rect.center(),
+            Align2::CENTER_CENTER,
+            "Close",
+            theme::semi(12.0),
+            if hovered {
+                theme::TEXT
+            } else {
+                theme::TEXT_SOFT
+            },
+        );
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            close = true;
+        }
+
+        let has_timed = self.lyrics.as_ref().is_some_and(|lyrics| {
+            matches!(&lyrics.status, LyricsStatus::Ready(lines) if lines.iter().any(|line| line.time_ms.is_some()))
+        });
+        if has_timed {
+            let follow_rect = Rect::from_min_size(
+                pos2(card.right() - 184.0, card.top() + 24.0),
+                vec2(76.0, 32.0),
+            );
+            let follow = self.lyrics.as_ref().is_some_and(|lyrics| lyrics.follow);
+            let response = ui.interact(
+                follow_rect,
+                ui.scope_id().with("lyrics-follow"),
+                Sense::click(),
+            );
+            let hovered = response.hovered();
+            theme::card(
+                painter,
+                follow_rect,
+                10.0,
+                if follow {
+                    theme::ITEM_ACTIVE
+                } else if hovered {
+                    theme::BUTTON_HOVER
+                } else {
+                    theme::BUTTON
+                },
+                Some(if follow || hovered {
+                    theme::STROKE_ACTIVE
+                } else {
+                    theme::STROKE_BUTTON
+                }),
+            );
+            theme::text(
+                painter,
+                follow_rect.center(),
+                Align2::CENTER_CENTER,
+                if follow { "Following" } else { "Follow" },
+                theme::semi(12.0),
+                if follow {
+                    theme::ACCENT_SOFT
+                } else {
+                    theme::TEXT_SOFT
+                },
+            );
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                if let Some(lyrics) = self.lyrics.as_mut() {
+                    lyrics.follow = true;
+                }
+            }
+        }
+
+        painter.line_segment(
+            [
+                pos2(card.left() + 24.0, card.top() + 102.0),
+                pos2(card.right() - 24.0, card.top() + 102.0),
+            ],
+            Stroke::new(1.0, theme::DIVIDER),
+        );
+        let viewport = Rect::from_min_max(
+            pos2(card.left() + 24.0, card.top() + 116.0),
+            pos2(card.right() - 24.0, card.bottom() - 24.0),
+        );
+
+        if track.is_none() {
+            draw_lyrics_message(painter, viewport, "No track playing.");
+        } else if let Some(lyrics) = self.lyrics.as_mut() {
+            match &lyrics.status {
+                LyricsStatus::Loading => {
+                    draw_lyrics_message(painter, viewport, "Looking up lyrics...");
+                }
+                LyricsStatus::Unavailable(message) => {
+                    draw_lyrics_message(painter, viewport, message);
+                }
+                LyricsStatus::Ready(lines) => {
+                    let lines = lines.clone();
+                    if lines.is_empty() {
+                        draw_lyrics_message(painter, viewport, "No lyrics found.");
+                    } else {
+                        let active = active_lyric_line(&lines, elapsed_ms);
+                        let wrap_w = (viewport.width() - 48.0).max(120.0);
+                        let font_active = theme::semi(18.0);
+                        let font_inactive = theme::regular(16.0);
+                        let mut heights = Vec::with_capacity(lines.len());
+                        for (index, line) in lines.iter().enumerate() {
+                            let font = if Some(index) == active {
+                                font_active.clone()
+                            } else {
+                                font_inactive.clone()
+                            };
+                            let galley = painter.layout(
+                                line.text.clone(),
+                                font,
+                                Color32::WHITE,
+                                wrap_w,
+                            );
+                            heights.push(galley.size().y + 16.0);
+                        }
+                        let total_h: f32 = heights.iter().sum();
+                        let max_scroll = (total_h - viewport.height()).max(0.0);
+                        let wheeled =
+                            Self::scroll_with_wheel(ui, viewport, lyrics.scroll, max_scroll);
+                        if (wheeled - lyrics.scroll).abs() > 0.01 {
+                            lyrics.follow = false;
+                        }
+                        lyrics.scroll = wheeled;
+                        if lyrics.follow
+                            && let Some(active) = active
+                        {
+                            let before: f32 = heights[..active].iter().sum();
+                            let target =
+                                before + heights[active] / 2.0 - viewport.height() / 2.0;
+                            lyrics.scroll = target.clamp(0.0, max_scroll);
+                        }
+                        let scroll = lyrics.scroll;
+                        let clip = painter.with_clip_rect(viewport);
+                        let mut y = viewport.top() - scroll;
+                        for (index, line) in lines.iter().enumerate() {
+                            let height = heights[index];
+                            if y + height >= viewport.top() && y <= viewport.bottom() {
+                                let is_active = Some(index) == active;
+                                let font = if is_active {
+                                    font_active.clone()
+                                } else {
+                                    font_inactive.clone()
+                                };
+                                let color = if is_active {
+                                    theme::TEXT_STRONG
+                                } else {
+                                    theme::TEXT_BODY
+                                };
+                                let galley = clip.layout(
+                                    line.text.clone(),
+                                    font,
+                                    color,
+                                    wrap_w,
+                                );
+                                let x = viewport.center().x - galley.size().x / 2.0;
+                                clip.galley(pos2(x, y + 8.0), galley, color);
+                            }
+                            y += height;
+                        }
+                    }
+                }
+            }
+        } else {
+            draw_lyrics_message(painter, viewport, "Looking up lyrics...");
+        }
+
+        let outside_click = backdrop.clicked()
+            && ui
+                .input(|input| input.pointer.interact_pos())
+                .is_some_and(|pos| !card.contains(pos));
+        if outside_click || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if close {
+            self.lyrics_open = false;
         }
     }
 
@@ -2656,6 +3119,7 @@ impl PianoboxApp {
         if can_control && response.clicked() && !loved {
             action.commands.push(Command::Rate {
                 rating: Rating::Love,
+                history_index: None,
             });
         }
 
@@ -2726,6 +3190,7 @@ impl eframe::App for PianoboxApp {
         self.drain_worker();
         let ctx = ui.ctx().clone();
         self.poll_covers(&ctx);
+        self.poll_lyrics();
 
         if self.setup.is_some() {
             let action = self.draw_setup(ui);
@@ -2756,6 +3221,13 @@ impl eframe::App for PianoboxApp {
         }
         if action.open_setup {
             self.open_setup_from_running();
+        }
+        if action.open_lyrics {
+            self.lyrics_open = true;
+            self.lyrics = None;
+            if let Some(track) = self.state.as_ref().and_then(|state| state.track.clone()) {
+                self.ensure_lyrics(&ctx, &track);
+            }
         }
         if action.compact {
             self.set_compact(true, &ctx);
@@ -2894,6 +3366,258 @@ fn draw_rating_chip(painter: &egui::Painter, top_left: Pos2, rating: i32) -> Rec
         );
     }
     rect
+}
+
+const LRCLIB_BASE: &str = "https://lrclib.net/api";
+const LYRICS_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+fn draw_lyrics_message(painter: &egui::Painter, rect: Rect, message: &str) {
+    theme::text(
+        painter,
+        rect.center(),
+        Align2::CENTER_CENTER,
+        message,
+        theme::regular(14.0),
+        theme::TEXT_MUTED,
+    );
+}
+
+fn active_lyric_line(lines: &[LyricLine], elapsed_ms: u64) -> Option<usize> {
+    let mut active = None;
+    for (index, line) in lines.iter().enumerate() {
+        let Some(time) = line.time_ms else {
+            continue;
+        };
+        if time <= elapsed_ms {
+            active = Some(index);
+        } else {
+            break;
+        }
+    }
+    active
+}
+
+fn encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for &byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn lrclib_get(agent: &ureq::Agent, url: &str) -> Result<serde_json::Value, String> {
+    let mut response = agent
+        .get(url)
+        .header(
+            "User-Agent",
+            "Pianobox/0.3.0 (https://github.com/jennraeross/pianobox)",
+        )
+        .call()
+        .map_err(|error| error.to_string())?;
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(LYRICS_MAX_BYTES)
+        .read_to_vec()
+        .map_err(|error| error.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+}
+
+fn lyrics_from_record(value: &serde_json::Value) -> Option<Vec<LyricLine>> {
+    if value.get("instrumental").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Some(vec![LyricLine {
+            time_ms: None,
+            text: "(Instrumental)".to_owned(),
+        }]);
+    }
+    if let Some(synced) = value
+        .get("syncedLyrics")
+        .and_then(serde_json::Value::as_str)
+    {
+        let lines = parse_lrc(synced);
+        if !lines.is_empty() {
+            return Some(lines);
+        }
+    }
+    if let Some(plain) = value
+        .get("plainLyrics")
+        .and_then(serde_json::Value::as_str)
+    {
+        let lines = plain_lyric_lines(plain);
+        if !lines.is_empty() {
+            return Some(lines);
+        }
+    }
+    None
+}
+
+/// Look up lyrics on LRCLIB. Try an exact match first, then search.
+fn fetch_lyrics(key: &LyricsKey) -> Result<Vec<LyricLine>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(12)))
+        .build()
+        .into();
+    let mut url = format!(
+        "{LRCLIB_BASE}/get?artist_name={}&track_name={}",
+        encode_query(&key.artist),
+        encode_query(&key.title)
+    );
+    if !key.album.is_empty() {
+        url.push_str(&format!("&album_name={}", encode_query(&key.album)));
+    }
+    if key.duration > 0 {
+        url.push_str(&format!("&duration={}", key.duration));
+    }
+    if let Ok(value) = lrclib_get(&agent, &url) {
+        if let Some(lines) = lyrics_from_record(&value) {
+            return Ok(lines);
+        }
+    }
+
+    let search_url = format!(
+        "{LRCLIB_BASE}/search?track_name={}&artist_name={}",
+        encode_query(&key.title),
+        encode_query(&key.artist)
+    );
+    let value = lrclib_get(&agent, &search_url)
+        .map_err(|_| "Could not reach LRCLIB.".to_owned())?;
+    let Some(items) = value.as_array() else {
+        return Err("No lyrics found.".to_owned());
+    };
+    let mut best: Option<(u8, i64, Vec<LyricLine>)> = None;
+    for item in items {
+        let Some(lines) = lyrics_from_record(item) else {
+            continue;
+        };
+        let rank = if lines.iter().any(|line| line.time_ms.is_some()) {
+            0
+        } else {
+            1
+        };
+        let duration = item
+            .get("duration")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0) as i64;
+        let diff = if key.duration > 0 && duration > 0 {
+            (duration - key.duration).abs()
+        } else {
+            0
+        };
+        let better = match &best {
+            None => true,
+            Some((best_rank, best_diff, _)) => {
+                (rank, diff) < (*best_rank, *best_diff)
+            }
+        };
+        if better {
+            best = Some((rank, diff, lines));
+        }
+    }
+    best.map(|(_, _, lines)| lines)
+        .ok_or_else(|| "No lyrics found.".to_owned())
+}
+
+fn plain_lyric_lines(text: &str) -> Vec<LyricLine> {
+    let mut lines: Vec<LyricLine> = text
+        .lines()
+        .map(|line| LyricLine {
+            time_ms: None,
+            text: line.trim_end().to_owned(),
+        })
+        .collect();
+    while lines.first().is_some_and(|line| line.text.is_empty()) {
+        lines.remove(0);
+    }
+    while lines.last().is_some_and(|line| line.text.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+fn parse_lrc_time(tag: &str) -> Option<u64> {
+    let mut parts = tag.split(':');
+    let minutes: u64 = parts.next()?.trim().parse().ok()?;
+    let seconds_part = parts.next()?;
+    let (seconds_text, fraction_text) = match seconds_part.split_once('.') {
+        Some((seconds, fraction)) => (seconds, Some(fraction)),
+        None => match seconds_part.split_once(':') {
+            Some((seconds, fraction)) => (seconds, Some(fraction)),
+            None => (seconds_part, None),
+        },
+    };
+    let seconds: u64 = seconds_text.trim().parse().ok()?;
+    let fraction_ms = match fraction_text {
+        Some(fraction) => {
+            let digits: String = fraction.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+            if digits.is_empty() {
+                0
+            } else {
+                let value: u64 = digits.parse().ok()?;
+                match digits.len() {
+                    1 => value * 100,
+                    2 => value * 10,
+                    _ => value,
+                }
+            }
+        }
+        None => 0,
+    };
+    Some(minutes * 60_000 + seconds * 1000 + fraction_ms)
+}
+
+fn is_lrc_metadata(tag: &str) -> bool {
+    let Some((key, _)) = tag.split_once(':') else {
+        return false;
+    };
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "ar" | "al" | "ti" | "au" | "by" | "length" | "re" | "ve" | "tool" | "encoding"
+    )
+}
+
+fn parse_lrc(text: &str) -> Vec<LyricLine> {
+    let mut offset_ms: i64 = 0;
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let mut rest = raw.trim();
+        let mut times = Vec::new();
+        while let Some(stripped) = rest.strip_prefix('[') {
+            let Some(end) = stripped.find(']') else {
+                break;
+            };
+            let tag = &stripped[..end];
+            if let Some(time) = parse_lrc_time(tag) {
+                times.push(time);
+                rest = &stripped[end + 1..];
+            } else if let Some(value) = tag.strip_prefix("offset:") {
+                if let Ok(value) = value.trim().parse::<i64>() {
+                    offset_ms = value;
+                }
+                rest = &stripped[end + 1..];
+            } else if is_lrc_metadata(tag) {
+                rest = &stripped[end + 1..];
+            } else {
+                break;
+            }
+        }
+        let lyric = rest.trim();
+        if times.is_empty() || lyric.is_empty() {
+            continue;
+        }
+        for time in times {
+            let time_ms = (time as i64 + offset_ms).max(0) as u64;
+            lines.push(LyricLine {
+                time_ms: Some(time_ms),
+                text: lyric.to_owned(),
+            });
+        }
+    }
+    lines.sort_by_key(|line| line.time_ms.unwrap_or(0));
+    lines
 }
 
 const COVER_PIXELS: u32 = 320;

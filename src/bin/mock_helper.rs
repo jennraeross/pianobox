@@ -1171,6 +1171,29 @@ impl Mock {
             emit(&reply_error(id, "rating must be love, ban or tired"));
             return true;
         };
+        if let Some(index) = request.get("history_index").and_then(Value::as_u64) {
+            let Some(entry) = self.history.get_mut(index as usize) else {
+                emit(&reply_error(id, "no such track in history"));
+                return true;
+            };
+            let Some(obj) = entry.as_object_mut() else {
+                emit(&reply_error(id, "no such track in history"));
+                return true;
+            };
+            obj.insert("rating".to_owned(), json!(value));
+            let track = entry.clone();
+            emit(&reply_ok(id));
+            emit(&event_json(
+                "rating_changed",
+                json!({"track": track, "rating": rating}),
+            ));
+            emit(&event_json(
+                "history",
+                json!({"history": self.history_json()}),
+            ));
+            self.emit_state();
+            return true;
+        }
         if self.current_track().is_none() {
             emit(&reply_error(id, "no track is playing"));
             return true;

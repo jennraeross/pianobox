@@ -169,6 +169,8 @@ pub enum Command {
     },
     Rate {
         rating: Rating,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history_index: Option<usize>,
     },
     Explain,
     Shutdown,

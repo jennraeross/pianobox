@@ -657,6 +657,10 @@ impl Session {
             Self::reply_error(out, id, "rate needs a rating: love, ban or tired");
             return;
         };
+        if let Some(index) = req.get("history_index").and_then(Value::as_u64) {
+            self.cmd_rate_history(out, id, rating, index as usize);
+            return;
+        }
         if self.playlist.is_empty() || self.current_station.is_none() {
             Self::reply_error(out, id, "no track is playing");
             return;
@@ -708,6 +712,57 @@ impl Session {
                 "rating_changed",
                 json!({ "track": Self::song_json(cur), "rating": label }),
             );
+        }
+        self.emit_state(out, false);
+        Self::reply_ok(out, id);
+    }
+
+    fn cmd_rate_history<W: Write>(
+        &mut self,
+        out: &mut Output<W>,
+        id: i64,
+        rating: &str,
+        index: usize,
+    ) {
+        let Some(song) = self.history.get(index).cloned() else {
+            Self::reply_error(out, id, "no such track in history");
+            return;
+        };
+        let (label, new_rating, result) = match rating {
+            "love" => {
+                let r = self.rate_call("songlove", &song, true);
+                ("love", Rating::Love, r)
+            }
+            "ban" => {
+                let r = self.rate_call("songban", &song, false);
+                ("ban", Rating::Ban, r)
+            }
+            "tired" => {
+                let token = song.track_token.clone().unwrap_or_default();
+                let r = self
+                    .client
+                    .add_tired_song(&token)
+                    .map_err(|e| e.message_for("songshelf"));
+                ("tired", Rating::Tired, r)
+            }
+            _ => {
+                Self::reply_error(out, id, "rating must be love, ban or tired");
+                return;
+            }
+        };
+        if let Err(message) = result {
+            Self::emit_error(out, message);
+        } else {
+            if let Some(entry) = self.history.get_mut(index) {
+                entry.rating = new_rating;
+                let track = Self::song_json(entry);
+                Self::emit_event(
+                    out,
+                    "rating_changed",
+                    json!({ "track": track, "rating": label }),
+                );
+            }
+            self.emit_history(out);
         }
         self.emit_state(out, false);
         Self::reply_ok(out, id);

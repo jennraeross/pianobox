@@ -47,6 +47,7 @@ fn mock_helper_runs_a_full_session() {
     let id = client
         .send(Command::Rate {
             rating: Rating::Love,
+            history_index: None,
         })
         .unwrap();
     let reply = client.wait_reply(id, TIMEOUT).unwrap();
@@ -140,6 +141,7 @@ fn mock_helper_runs_a_full_session() {
     let id = client
         .send(Command::Rate {
             rating: Rating::Love,
+            history_index: None,
         })
         .unwrap();
     expect_ok(&mut client, id);
@@ -169,6 +171,7 @@ fn mock_helper_runs_a_full_session() {
     let id = client
         .send(Command::Rate {
             rating: Rating::Ban,
+            history_index: None,
         })
         .unwrap();
     expect_ok(&mut client, id);
@@ -209,6 +212,7 @@ fn mock_helper_runs_a_full_session() {
     let id = client
         .send(Command::Rate {
             rating: Rating::Tired,
+            history_index: None,
         })
         .unwrap();
     expect_ok(&mut client, id);
