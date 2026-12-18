@@ -29,7 +29,11 @@ pub struct DecodedAudio {
 pub enum PlayerEvent {
     Started,
     Finished,
+    /// Stream fetch or decode failed. The session counts these and keeps the
+    /// station until `max_retry` failures in a row.
     Error(String),
+    /// Audio output failed. The session stops the station at once.
+    Fatal(String),
 }
 
 /// Volume factor matching C's `pow(10, (volume + gain * gainMul) / 20)`.
@@ -339,13 +343,13 @@ fn worker(
 
     let host = cpal::default_host();
     let Some(device) = host.default_output_device() else {
-        let _ = tx.send(PlayerEvent::Error("no audio output device".into()));
+        let _ = tx.send(PlayerEvent::Fatal("no audio output device".into()));
         return;
     };
     let default_cfg = match device.default_output_config() {
         Ok(c) => c,
         Err(e) => {
-            let _ = tx.send(PlayerEvent::Error(format!("audio output config: {e}")));
+            let _ = tx.send(PlayerEvent::Fatal(format!("audio output config: {e}")));
             return;
         }
     };
@@ -438,7 +442,7 @@ fn worker(
             stream_error.clone(),
         ),
         other => {
-            let _ = tx.send(PlayerEvent::Error(format!(
+            let _ = tx.send(PlayerEvent::Fatal(format!(
                 "unsupported output sample format: {other:?}"
             )));
             return;
@@ -447,12 +451,12 @@ fn worker(
     let stream = match stream {
         Ok(s) => s,
         Err(e) => {
-            let _ = tx.send(PlayerEvent::Error(e));
+            let _ = tx.send(PlayerEvent::Fatal(e));
             return;
         }
     };
     if let Err(e) = stream.play() {
-        let _ = tx.send(PlayerEvent::Error(format!("start audio playback: {e}")));
+        let _ = tx.send(PlayerEvent::Fatal(format!("start audio playback: {e}")));
         return;
     }
     let _ = tx.send(PlayerEvent::Started);
@@ -462,7 +466,7 @@ fn worker(
             break;
         }
         if let Some(err) = stream_error.lock().ok().and_then(|g| g.clone()) {
-            let _ = tx.send(PlayerEvent::Error(err));
+            let _ = tx.send(PlayerEvent::Fatal(err));
             break;
         }
         if finished.load(Ordering::Relaxed) {

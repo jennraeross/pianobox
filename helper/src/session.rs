@@ -64,6 +64,8 @@ pub struct Session {
     started_at: Option<Instant>,
     last_progress_at: Option<Instant>,
     player: Option<AudioPlayer>,
+    /// Consecutive playback errors, like `app->playerErrors` in C.
+    player_errors: u32,
     use_audio: bool,
     exited: bool,
 }
@@ -95,6 +97,7 @@ impl Session {
             started_at: None,
             last_progress_at: None,
             player: None,
+            player_errors: 0,
             use_audio,
             exited: false,
         }
@@ -331,12 +334,27 @@ impl Session {
                     }
                 }
                 PlayerEvent::Finished => {
+                    self.player_errors = 0;
                     if self.mode == Mode::Waiting || self.mode == Mode::Playing {
                         self.mode = Mode::Finished;
                         self.paused = false;
                     }
                 }
                 PlayerEvent::Error(message) => {
+                    self.stop_player();
+                    Self::emit_error(out, format!("player: {message}"));
+                    // Like C's softfail: skip the song, and stop the station
+                    // only after `max_retry` errors in a row.
+                    self.player_errors = self.player_errors.saturating_add(1);
+                    if self.player_errors >= self.config.max_retry {
+                        self.next_station = None;
+                    }
+                    if self.mode == Mode::Waiting || self.mode == Mode::Playing {
+                        self.mode = Mode::Finished;
+                        self.paused = false;
+                    }
+                }
+                PlayerEvent::Fatal(message) => {
                     self.stop_player();
                     Self::emit_error(out, format!("player: {message}"));
                     self.next_station = None;
