@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 
 use crate::client::{Client, ClientError};
 use crate::config::Config;
-use crate::request::Rating;
-use crate::response::{Song, Station};
+use crate::error::PianoReturn;
+use crate::request::{ChangeOption, MusicType, Rating};
+use crate::response::{GenreCategory, Song, Station};
 
 const PROTOCOL: i64 = 1;
 const VOLUME_MIN: i64 = -30;
@@ -57,6 +58,7 @@ pub struct Session {
     volume: i64,
     paused: bool,
     mode: Mode,
+    genre_stations: Option<Vec<GenreCategory>>,
     elapsed_base: u32,
     started_at: Option<Instant>,
     last_progress_at: Option<Instant>,
@@ -78,6 +80,7 @@ impl Session {
             volume,
             paused: false,
             mode: Mode::Dead,
+            genre_stations: None,
             elapsed_base: 0,
             started_at: None,
             last_progress_at: None,
@@ -206,6 +209,10 @@ impl Session {
 
     fn reply_error<W: Write>(out: &mut Output<W>, id: i64, message: &str) {
         out.emit(&json!({ "v": PROTOCOL, "id": id, "ok": false, "error": message }));
+    }
+
+    fn reply_ok_message<W: Write>(out: &mut Output<W>, id: i64, message: &str) {
+        out.emit(&json!({ "v": PROTOCOL, "id": id, "ok": true, "message": message }));
     }
 
     fn emit_history<W: Write>(&self, out: &mut Output<W>) {
@@ -431,6 +438,28 @@ impl Session {
             "set_volume" => self.cmd_set_volume(out, id, &req),
             "rate" => self.cmd_rate(out, id, &req),
             "explain" => self.cmd_explain(out, id),
+            "search_music" => self.cmd_search_music(out, id, &req),
+            "create_station" => self.cmd_create_station(out, id, &req),
+            "create_station_from_music" => {
+                self.cmd_create_station_from_music(out, id, &req)
+            }
+            "create_station_from_track" => {
+                self.cmd_create_station_from_track(out, id, &req)
+            }
+            "rename_station" => self.cmd_rename_station(out, id, &req),
+            "add_seed" => self.cmd_add_seed(out, id, &req),
+            "set_quickmix" => self.cmd_set_quickmix(out, id, &req),
+            "add_shared_station" => self.cmd_add_shared_station(out, id, &req),
+            "bookmark" => self.cmd_bookmark(out, id, &req),
+            "get_genre_stations" => self.cmd_get_genre_stations(out, id),
+            "get_station_info" => self.cmd_get_station_info(out, id, &req),
+            "delete_seed" => self.cmd_delete_seed(out, id, &req),
+            "delete_feedback" => self.cmd_delete_feedback(out, id, &req),
+            "get_station_modes" => self.cmd_get_station_modes(out, id, &req),
+            "set_station_mode" => self.cmd_set_station_mode(out, id, &req),
+            "get_settings" => self.cmd_get_settings(out, id),
+            "set_settings" => self.cmd_set_settings(out, id, &req),
+            "delete_station" => self.cmd_delete_station(out, id, &req),
             "shutdown" => {
                 Self::reply_ok(out, id);
                 Self::emit_event(out, "exited", json!({ "reason": "shutdown" }));
@@ -602,6 +631,823 @@ impl Session {
         }
         self.emit_state(out, false);
         Self::reply_ok(out, id);
+    }
+
+    fn cmd_search_music<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(query) = req_str(req, "query") else {
+            Self::reply_error(out, id, "search_music needs a query");
+            return;
+        };
+        if query.is_empty() {
+            Self::reply_error(out, id, "search_music needs a query");
+            return;
+        }
+        match self.client.search(query) {
+            Ok(result) => {
+                Self::reply_ok(out, id);
+                self.emit_search_results(out, query, &result);
+            }
+            Err(e) => {
+                Self::reply_error(out, id, &act_error("search failed", &e));
+            }
+        }
+    }
+
+    fn emit_search_results<W: Write>(
+        &self,
+        out: &mut Output<W>,
+        query: &str,
+        result: &crate::response::SearchResult,
+    ) {
+        let mut items = Vec::new();
+        let mut count = 0usize;
+        for a in result.artists.iter().take(6) {
+            items.push(json!({
+                "kind": "artist",
+                "music_id": a.music_id.clone().unwrap_or_default(),
+                "name": a.name.clone().unwrap_or_default(),
+                "detail": "",
+            }));
+            count += 1;
+        }
+        for s in result.songs.iter() {
+            if count >= 12 {
+                break;
+            }
+            items.push(json!({
+                "kind": "song",
+                "music_id": s.music_id.clone().unwrap_or_default(),
+                "name": s.title.clone().unwrap_or_default(),
+                "detail": s.artist.clone().unwrap_or_default(),
+            }));
+            count += 1;
+        }
+        Self::emit_event(
+            out,
+            "search_results",
+            json!({ "query": query, "results": Value::Array(items) }),
+        );
+    }
+
+    fn append_station(&mut self, station: Station) {
+        if let Some(sid) = station.id.clone() {
+            self.stations.retain(|s| s.id.as_deref() != Some(sid.as_str()));
+        }
+        self.stations.push(station);
+    }
+
+    fn find_station(&self, id: &str) -> Option<Station> {
+        self.stations.iter().find(|s| s.id.as_deref() == Some(id)).cloned()
+    }
+
+    /// Transform a shared station into a private one, like `BarTransformIfShared`.
+    fn transform_if_shared(&mut self, station: &Station) -> bool {
+        if station.is_creator {
+            return true;
+        }
+        let Some(sid) = station.id.clone() else {
+            return true;
+        };
+        if self.client.transform_station(&sid).is_err() {
+            return false;
+        }
+        if let Some(s) = self.stations.iter_mut().find(|s| s.id.as_deref() == Some(&sid)) {
+            s.is_creator = true;
+        }
+        if let Some(cur) = self.current_station.as_mut() {
+            if cur.id.as_deref() == Some(&sid) {
+                cur.is_creator = true;
+            }
+        }
+        true
+    }
+
+    fn emit_stations<W: Write>(&self, out: &mut Output<W>) {
+        Self::emit_event(out, "stations", json!({ "stations": self.stations_json() }));
+    }
+
+    fn cmd_create_station<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(query) = req_str(req, "query") else {
+            Self::reply_error(out, id, "create_station needs a query");
+            return;
+        };
+        if query.is_empty() {
+            Self::reply_error(out, id, "create_station needs a query");
+            return;
+        }
+        let token = match self.client.search(query) {
+            Ok(r) => {
+                let artist = r
+                    .artists
+                    .first()
+                    .and_then(|a| a.music_id.clone());
+                let song = r.songs.first().and_then(|s| s.music_id.clone());
+                artist.or(song)
+            }
+            Err(_) => None,
+        };
+        let Some(token) = token else {
+            Self::reply_error(out, id, "no match found for that name");
+            return;
+        };
+        match self.client.create_station(&token, MusicType::Invalid) {
+            Ok(station) => {
+                self.append_station(station);
+                Self::reply_ok(out, id);
+                self.emit_stations(out);
+                self.emit_state(out, false);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("create station failed", &e)),
+        }
+    }
+
+    fn cmd_create_station_from_music<W: Write>(
+        &mut self,
+        out: &mut Output<W>,
+        id: i64,
+        req: &Value,
+    ) {
+        let Some(music_id) = req_str(req, "music_id") else {
+            Self::reply_error(out, id, "create_station_from_music needs a music id");
+            return;
+        };
+        if music_id.is_empty() {
+            Self::reply_error(out, id, "create_station_from_music needs a music id");
+            return;
+        }
+        match self.client.create_station(music_id, MusicType::Invalid) {
+            Ok(station) => {
+                self.append_station(station);
+                Self::reply_ok(out, id);
+                self.emit_stations(out);
+                self.emit_state(out, false);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("create station failed", &e)),
+        }
+    }
+
+    fn cmd_create_station_from_track<W: Write>(
+        &mut self,
+        out: &mut Output<W>,
+        id: i64,
+        req: &Value,
+    ) {
+        let Some(kind) = req_str(req, "kind") else {
+            Self::reply_error(out, id, "create_station_from_track needs a kind: song or artist");
+            return;
+        };
+        let music_type = match kind {
+            "artist" => MusicType::Artist,
+            "song" => MusicType::Song,
+            _ => {
+                Self::reply_error(out, id, "kind must be song or artist");
+                return;
+            }
+        };
+        let Some(song) = self.playlist.front().cloned() else {
+            Self::reply_error(out, id, "no track is playing");
+            return;
+        };
+        let token = song.track_token.clone().unwrap_or_default();
+        if token.is_empty() {
+            Self::reply_error(out, id, "current track has no token");
+            return;
+        }
+        match self.client.create_station(&token, music_type) {
+            Ok(station) => {
+                self.append_station(station);
+                Self::reply_ok(out, id);
+                self.emit_stations(out);
+                self.emit_state(out, false);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("create station failed", &e)),
+        }
+    }
+
+    fn cmd_rename_station<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(station_id) = req_str(req, "station") else {
+            Self::reply_error(out, id, "rename_station needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "rename_station needs a station id");
+            return;
+        }
+        let Some(name) = req_str(req, "name") else {
+            Self::reply_error(out, id, "rename_station needs a name");
+            return;
+        };
+        let trimmed = name.trim_matches(|c| c == ' ' || c == '\t');
+        if trimmed.is_empty() {
+            Self::reply_error(out, id, "station name must not be empty");
+            return;
+        }
+        if trimmed.len() > 100 {
+            Self::reply_error(out, id, "station name is too long");
+            return;
+        }
+        let Some(station) = self.find_station(station_id) else {
+            Self::reply_error(out, id, "station not found");
+            return;
+        };
+        if !self.transform_if_shared(&station) {
+            Self::reply_error(out, id, "cannot rename this station");
+            return;
+        }
+        match self.client.rename_station(station_id, trimmed) {
+            Ok(()) => {
+                if let Some(s) = self
+                    .stations
+                    .iter_mut()
+                    .find(|s| s.id.as_deref() == Some(station_id))
+                {
+                    s.name = Some(trimmed.to_string());
+                }
+                if let Some(cur) = self.current_station.as_mut() {
+                    if cur.id.as_deref() == Some(station_id) {
+                        cur.name = Some(trimmed.to_string());
+                    }
+                }
+                Self::reply_ok(out, id);
+                self.emit_stations(out);
+                self.emit_state(out, false);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("rename station failed", &e)),
+        }
+    }
+
+    fn cmd_add_seed<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(station_id) = req_str(req, "station") else {
+            Self::reply_error(out, id, "add_seed needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "add_seed needs a station id");
+            return;
+        }
+        let Some(music_id) = req_str(req, "music_id") else {
+            Self::reply_error(out, id, "add_seed needs a music id");
+            return;
+        };
+        if music_id.is_empty() {
+            Self::reply_error(out, id, "add_seed needs a music id");
+            return;
+        }
+        let Some(station) = self.find_station(station_id) else {
+            Self::reply_error(out, id, "station not found");
+            return;
+        };
+        if !self.transform_if_shared(&station) {
+            Self::reply_error(out, id, "cannot change this station");
+            return;
+        }
+        match self.client.add_seed(station_id, music_id) {
+            Ok(()) => Self::reply_ok_message(out, id, "Music added to station"),
+            Err(e) => Self::reply_error(out, id, &act_error("add music failed", &e)),
+        }
+    }
+
+    fn cmd_set_quickmix<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(list) = req.get("stations").and_then(Value::as_array) else {
+            Self::reply_error(out, id, "set_quickmix needs a stations list");
+            return;
+        };
+        let mut ids = Vec::new();
+        for item in list {
+            let Some(s) = item.as_str() else {
+                Self::reply_error(out, id, "set_quickmix needs station ids");
+                return;
+            };
+            if s.is_empty() {
+                Self::reply_error(out, id, "set_quickmix needs station ids");
+                return;
+            }
+            ids.push(s.to_string());
+        }
+        if !self.stations.iter().any(|s| s.is_quick_mix) {
+            Self::reply_error(out, id, "no QuickMix station found");
+            return;
+        }
+        for sid in &ids {
+            let Some(station) = self.find_station(sid) else {
+                Self::reply_error(out, id, "station not found");
+                return;
+            };
+            if station.is_quick_mix {
+                Self::reply_error(out, id, "cannot add QuickMix to itself");
+                return;
+            }
+        }
+        let old: Vec<bool> = self.stations.iter().map(|s| s.use_quick_mix).collect();
+        for s in &mut self.stations {
+            if !s.is_quick_mix {
+                s.use_quick_mix = s
+                    .id
+                    .as_ref()
+                    .map(|sid| ids.iter().any(|x| x == sid))
+                    .unwrap_or(false);
+            }
+        }
+        match self.client.set_quick_mix(ids.clone()) {
+            Ok(()) => {
+                self.sync_current_quickmix();
+                Self::reply_ok_message(out, id, "QuickMix updated");
+                self.emit_stations(out);
+                self.emit_state(out, false);
+            }
+            Err(e) => {
+                for (s, flag) in self.stations.iter_mut().zip(old) {
+                    if !s.is_quick_mix {
+                        s.use_quick_mix = flag;
+                    }
+                }
+                Self::reply_error(out, id, &act_error("set quickmix failed", &e));
+            }
+        }
+    }
+
+    fn sync_current_quickmix(&mut self) {
+        let Some(cur_id) = self.current_station.as_ref().and_then(|s| s.id.clone()) else {
+            return;
+        };
+        let flag = self
+            .stations
+            .iter()
+            .find(|s| s.id.as_deref() == Some(cur_id.as_str()))
+            .map(|s| s.use_quick_mix)
+            .unwrap_or(false);
+        if let Some(cur) = self.current_station.as_mut() {
+            cur.use_quick_mix = flag;
+        }
+    }
+
+    fn cmd_add_shared_station<W: Write>(
+        &mut self,
+        out: &mut Output<W>,
+        id: i64,
+        req: &Value,
+    ) {
+        let Some(station_id) = req_str(req, "station_id") else {
+            Self::reply_error(out, id, "add_shared_station needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "add_shared_station needs a station id");
+            return;
+        }
+        if !station_id.bytes().all(|b| b.is_ascii_digit()) {
+            Self::reply_error(out, id, "station ID must use digits only");
+            return;
+        }
+        if station_id.len() >= 50 {
+            Self::reply_error(out, id, "station ID is too long");
+            return;
+        }
+        match self.client.create_station(station_id, MusicType::Invalid) {
+            Ok(station) => {
+                self.append_station(station);
+                Self::reply_ok(out, id);
+                self.emit_stations(out);
+                self.emit_state(out, false);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("add shared station failed", &e)),
+        }
+    }
+
+    fn cmd_bookmark<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(kind) = req_str(req, "kind") else {
+            Self::reply_error(out, id, "bookmark needs a kind: song or artist");
+            return;
+        };
+        let artist = match kind {
+            "artist" => true,
+            "song" => false,
+            _ => {
+                Self::reply_error(out, id, "kind must be song or artist");
+                return;
+            }
+        };
+        let Some(song) = self.playlist.front().cloned() else {
+            Self::reply_error(out, id, "no track is playing");
+            return;
+        };
+        let token = song.track_token.clone().unwrap_or_default();
+        if token.is_empty() {
+            Self::reply_error(out, id, "current track has no token");
+            return;
+        }
+        let result = if artist {
+            self.client.bookmark_artist(&token)
+        } else {
+            self.client.bookmark_song(&token)
+        };
+        match result {
+            Ok(()) => {
+                let msg = if artist {
+                    "Bookmarked artist"
+                } else {
+                    "Bookmarked song"
+                };
+                Self::reply_ok_message(out, id, msg);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("bookmark failed", &e)),
+        }
+    }
+
+    fn cmd_get_genre_stations<W: Write>(&mut self, out: &mut Output<W>, id: i64) {
+        if self.genre_stations.is_none() {
+            match self.client.get_genre_stations() {
+                Ok(cats) => self.genre_stations = Some(cats),
+                Err(e) => {
+                    Self::reply_error(out, id, &act_error("get genre stations failed", &e));
+                    return;
+                }
+            }
+        }
+        let cats = self.genre_stations.clone().unwrap_or_default();
+        let json_cats: Vec<Value> = cats
+            .iter()
+            .map(|c| {
+                let stations: Vec<Value> = c
+                    .stations
+                    .iter()
+                    .map(|g| {
+                        json!({
+                            "name": g.name.clone().unwrap_or_default(),
+                            "music_id": g.music_id.clone().unwrap_or_default(),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "name": c.name.clone().unwrap_or_default(),
+                    "stations": Value::Array(stations),
+                })
+            })
+            .collect();
+        Self::emit_event(
+            out,
+            "genre_stations",
+            json!({ "categories": Value::Array(json_cats) }),
+        );
+        Self::reply_ok(out, id);
+    }
+
+    fn emit_station_info<W: Write>(&self, out: &mut Output<W>, station_id: &str, info: &crate::response::StationInfo) {
+        let artists: Vec<Value> = info
+            .artist_seeds
+            .iter()
+            .map(|a| {
+                json!({
+                    "seed_id": a.seed_id.clone().unwrap_or_default(),
+                    "name": a.name.clone().unwrap_or_default(),
+                })
+            })
+            .collect();
+        let songs: Vec<Value> = info
+            .song_seeds
+            .iter()
+            .map(|s| {
+                json!({
+                    "seed_id": s.seed_id.clone().unwrap_or_default(),
+                    "title": s.title.clone().unwrap_or_default(),
+                    "artist": s.artist.clone().unwrap_or_default(),
+                })
+            })
+            .collect();
+        let feedback: Vec<Value> = info
+            .feedback
+            .iter()
+            .map(|f| {
+                json!({
+                    "feedback_id": f.feedback_id.clone().unwrap_or_default(),
+                    "title": f.title.clone().unwrap_or_default(),
+                    "artist": f.artist.clone().unwrap_or_default(),
+                    "rating": if f.rating == Rating::Love { "love" } else { "ban" },
+                })
+            })
+            .collect();
+        Self::emit_event(
+            out,
+            "station_info",
+            json!({
+                "station": station_id,
+                "artists": Value::Array(artists),
+                "songs": Value::Array(songs),
+                "feedback": Value::Array(feedback),
+            }),
+        );
+    }
+
+    fn emit_station_modes<W: Write>(&self, out: &mut Output<W>, station_id: &str, modes: &[crate::response::StationMode]) {
+        let list: Vec<Value> = modes
+            .iter()
+            .map(|m| {
+                json!({
+                    "id": m.id,
+                    "name": m.name.clone().unwrap_or_default(),
+                    "description": m.description.clone().unwrap_or_default(),
+                    "active": m.active,
+                })
+            })
+            .collect();
+        Self::emit_event(
+            out,
+            "station_modes",
+            json!({ "station": station_id, "modes": Value::Array(list) }),
+        );
+    }
+
+    fn cmd_get_station_info<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(station_id) = req_str(req, "station") else {
+            Self::reply_error(out, id, "get_station_info needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "get_station_info needs a station id");
+            return;
+        }
+        if self.find_station(station_id).is_none() {
+            Self::reply_error(out, id, "station not found");
+            return;
+        }
+        match self.client.get_station_info(station_id) {
+            Ok(info) => {
+                self.emit_station_info(out, station_id, &info);
+                Self::reply_ok(out, id);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("get station info failed", &e)),
+        }
+    }
+
+    fn emit_fresh_station_info<W: Write>(&mut self, out: &mut Output<W>, station_id: &str) {
+        if let Ok(info) = self.client.get_station_info(station_id) {
+            self.emit_station_info(out, station_id, &info);
+        }
+    }
+
+    fn emit_fresh_station_modes<W: Write>(&mut self, out: &mut Output<W>, station_id: &str) {
+        if let Ok(modes) = self.client.get_station_modes(station_id) {
+            self.emit_station_modes(out, station_id, &modes);
+        }
+    }
+
+    fn cmd_delete_seed<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(station_id) = req_str(req, "station") else {
+            Self::reply_error(out, id, "delete_seed needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "delete_seed needs a station id");
+            return;
+        }
+        let Some(kind) = req_str(req, "kind") else {
+            Self::reply_error(out, id, "delete_seed needs a kind: artist, song or station");
+            return;
+        };
+        let Some(seed_id) = req_str(req, "seed_id") else {
+            Self::reply_error(out, id, "delete_seed needs a seed id");
+            return;
+        };
+        if seed_id.is_empty() {
+            Self::reply_error(out, id, "delete_seed needs a seed id");
+            return;
+        }
+        if !matches!(kind, "artist" | "song" | "station") {
+            Self::reply_error(out, id, "kind must be artist, song or station");
+            return;
+        }
+        if self.find_station(station_id).is_none() {
+            Self::reply_error(out, id, "station not found");
+            return;
+        }
+        match self.client.delete_seed(seed_id) {
+            Ok(()) => {
+                self.emit_fresh_station_info(out, station_id);
+                Self::reply_ok_message(out, id, "Seed removed");
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("delete seed failed", &e)),
+        }
+    }
+
+    fn cmd_delete_feedback<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(station_id) = req_str(req, "station") else {
+            Self::reply_error(out, id, "delete_feedback needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "delete_feedback needs a station id");
+            return;
+        }
+        let Some(feedback_id) = req_str(req, "feedback_id") else {
+            Self::reply_error(out, id, "delete_feedback needs a feedback id");
+            return;
+        };
+        if feedback_id.is_empty() {
+            Self::reply_error(out, id, "delete_feedback needs a feedback id");
+            return;
+        }
+        if self.find_station(station_id).is_none() {
+            Self::reply_error(out, id, "station not found");
+            return;
+        }
+        match self.client.delete_feedback(feedback_id) {
+            Ok(()) => {
+                self.emit_fresh_station_info(out, station_id);
+                Self::reply_ok_message(out, id, "Feedback removed");
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("delete feedback failed", &e)),
+        }
+    }
+
+    fn cmd_get_station_modes<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(station_id) = req_str(req, "station") else {
+            Self::reply_error(out, id, "get_station_modes needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "get_station_modes needs a station id");
+            return;
+        }
+        let Some(station) = self.find_station(station_id) else {
+            Self::reply_error(out, id, "station not found");
+            return;
+        };
+        if station.is_quick_mix {
+            Self::reply_error(out, id, "station mode is not available for QuickMix");
+            return;
+        }
+        match self.client.get_station_modes(station_id) {
+            Ok(modes) => {
+                self.emit_station_modes(out, station_id, &modes);
+                Self::reply_ok(out, id);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("get station modes failed", &e)),
+        }
+    }
+
+    fn cmd_set_station_mode<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(station_id) = req_str(req, "station") else {
+            Self::reply_error(out, id, "set_station_mode needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "set_station_mode needs a station id");
+            return;
+        }
+        let Some(mode_id) = req.get("mode_id").and_then(Value::as_i64) else {
+            Self::reply_error(out, id, "set_station_mode needs an integer mode id");
+            return;
+        };
+        if mode_id < 0 {
+            Self::reply_error(out, id, "mode id must not be negative");
+            return;
+        }
+        let Some(station) = self.find_station(station_id) else {
+            Self::reply_error(out, id, "station not found");
+            return;
+        };
+        if station.is_quick_mix {
+            Self::reply_error(out, id, "station mode is not available for QuickMix");
+            return;
+        }
+        match self.client.set_station_mode(station_id, mode_id) {
+            Ok(()) => {
+                self.emit_fresh_station_modes(out, station_id);
+                Self::reply_ok_message(out, id, "Station mode set");
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("set station mode failed", &e)),
+        }
+    }
+
+    fn emit_account_settings<W: Write>(&self, out: &mut Output<W>, username: &str, enabled: bool) {
+        Self::emit_event(
+            out,
+            "account_settings",
+            json!({ "username": username, "explicit_content_filter": enabled }),
+        );
+    }
+
+    fn cmd_get_settings<W: Write>(&mut self, out: &mut Output<W>, id: i64) {
+        match self.client.get_settings() {
+            Ok(settings) => {
+                Self::reply_ok(out, id);
+                self.emit_account_settings(
+                    out,
+                    &settings.username.unwrap_or_default(),
+                    settings.explicit_content_filter,
+                );
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("get settings failed", &e)),
+        }
+    }
+
+    fn cmd_set_settings<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(enabled) = req.get("explicit_content_filter").and_then(Value::as_bool) else {
+            Self::reply_error(out, id, "set_settings needs explicit_content_filter true or false");
+            return;
+        };
+        let Some(username) = self.config.username.clone() else {
+            Self::reply_error(out, id, "login data is not available");
+            return;
+        };
+        let password = match self.config.resolve_password() {
+            Ok(p) => p,
+            Err(_) => {
+                Self::reply_error(out, id, "login data is not available");
+                return;
+            }
+        };
+        let option = if enabled {
+            ChangeOption::True
+        } else {
+            ChangeOption::False
+        };
+        match self
+            .client
+            .change_settings(&username, &password, option, None, None)
+        {
+            Ok(()) => {
+                self.emit_account_settings(out, &username, enabled);
+                let msg = if enabled {
+                    "Explicit content filter on"
+                } else {
+                    "Explicit content filter off"
+                };
+                Self::reply_ok_message(out, id, msg);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("change settings failed", &e)),
+        }
+    }
+
+    fn cmd_delete_station<W: Write>(&mut self, out: &mut Output<W>, id: i64, req: &Value) {
+        let Some(station_id) = req_str(req, "station") else {
+            Self::reply_error(out, id, "delete_station needs a station id");
+            return;
+        };
+        if station_id.is_empty() {
+            Self::reply_error(out, id, "delete_station needs a station id");
+            return;
+        }
+        let Some(station) = self.find_station(station_id) else {
+            Self::reply_error(out, id, "station not found");
+            return;
+        };
+        if !self.transform_if_shared(&station) {
+            Self::reply_error(out, id, "cannot delete this station");
+            return;
+        }
+        let is_current = self
+            .current_station
+            .as_ref()
+            .map(|s| s.id.as_deref() == Some(station_id))
+            .unwrap_or(false);
+        match self.client.delete_station(station_id) {
+            Ok(()) => {
+                self.stations.retain(|s| s.id.as_deref() != Some(station_id));
+                if is_current {
+                    self.drain_playlist(out);
+                    self.next_station = None;
+                    self.current_station = None;
+                }
+                Self::reply_ok(out, id);
+                self.emit_stations(out);
+                self.emit_state(out, false);
+            }
+            Err(e) => Self::reply_error(out, id, &act_error("delete station failed", &e)),
+        }
+    }
+
+    fn drain_playlist<W: Write>(&mut self, out: &mut Output<W>) {
+        if self.playlist.is_empty() {
+            return;
+        }
+        self.playlist.truncate(1);
+        if self.mode == Mode::Playing || self.mode == Mode::Waiting {
+            self.mode = Mode::Finished;
+        } else if self.mode == Mode::Dead {
+            if let Some(song) = self.playlist.pop_front() {
+                self.history.insert(0, song);
+                self.history.truncate(self.config.history as usize);
+                self.emit_history(out);
+            }
+        }
+        self.paused = false;
+    }
+}
+
+fn req_str<'a>(req: &'a Value, key: &str) -> Option<&'a str> {
+    req.get(key).and_then(Value::as_str)
+}
+
+fn act_error(prefix: &str, e: &ClientError) -> String {
+    match e {
+        ClientError::Piano(p) => format!("{prefix}: {}", p.message()),
+        ClientError::Transport(_) => {
+            format!("{prefix}: {}", PianoReturn::Ok.message())
+        }
+        ClientError::PasswordCommand(m) | ClientError::Config(m) => {
+            format!("{prefix}: {m}")
+        }
     }
 }
 

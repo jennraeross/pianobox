@@ -66,7 +66,33 @@ fn send(stdin: &mut impl Write, line: &str) -> Result<(), String> {
     stdin.flush().map_err(|e| format!("flush stdin: {e}"))
 }
 
-fn run_transcript(helper: &Path) -> Result<Run, String> {
+struct Harness<'a> {
+    stdin: &'a mut std::process::ChildStdin,
+    rx: mpsc::Receiver<String>,
+    transcript: Vec<String>,
+    deadline: Instant,
+}
+
+impl Harness<'_> {
+    fn send(&mut self, line: &str) -> Result<(), String> {
+        send(self.stdin, line)
+    }
+
+    fn wait(&mut self, what: &str, pred: impl Fn(&Value) -> bool) -> Result<Value, String> {
+        wait_for(
+            &self.rx,
+            &mut self.transcript,
+            self.deadline,
+            what,
+            pred,
+        )
+    }
+}
+
+fn run_scenario(
+    helper: &Path,
+    scenario: fn(&mut Harness) -> Result<(), String>,
+) -> Result<Run, String> {
     let fake = FakePandora::start();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -117,79 +143,18 @@ fn run_transcript(helper: &Path) -> Result<Run, String> {
     });
 
     let deadline = Instant::now() + Duration::from_secs(25);
-    let mut transcript: Vec<String> = Vec::new();
-    let result = (|| -> Result<(), String> {
-        let is_event = |name: &'static str| move |v: &Value| v.get("event").and_then(Value::as_str) == Some(name);
-        let is_reply = |id: u64| move |v: &Value| v.get("id").and_then(Value::as_u64) == Some(id) && v.get("ok").is_some();
-
-        wait_for(&rx, &mut transcript, deadline, "stations event", is_event("stations"))?;
-
-        send(&mut stdin, r#"{"v":1,"id":1,"cmd":"get_state"}"#)?;
-        wait_for(&rx, &mut transcript, deadline, "reply 1", is_reply(1))?;
-
-        send(
-            &mut stdin,
-            &format!(r#"{{"v":1,"id":2,"cmd":"select_station","station":"{STATION_ROCK}"}}"#),
-        )?;
-        wait_for(&rx, &mut transcript, deadline, "reply 2", is_reply(2))?;
-        wait_for(&rx, &mut transcript, deadline, "track_started", is_event("track_started"))?;
-
-        thread::sleep(Duration::from_millis(250));
-        send(&mut stdin, r#"{"v":1,"id":3,"cmd":"pause"}"#)?;
-        wait_for(&rx, &mut transcript, deadline, "reply 3", is_reply(3))?;
-        wait_for(
-            &rx,
-            &mut transcript,
+    let transcript: Vec<String>;
+    let result = {
+        let mut h = Harness {
+            stdin: &mut stdin,
+            rx,
+            transcript: Vec::new(),
             deadline,
-            "playback_changed paused",
-            |v| {
-                v.get("event").and_then(Value::as_str) == Some("playback_changed")
-                    && v.pointer("/playback/state").and_then(Value::as_str) == Some("paused")
-            },
-        )?;
-
-        send(&mut stdin, r#"{"v":1,"id":4,"cmd":"play"}"#)?;
-        wait_for(&rx, &mut transcript, deadline, "reply 4", is_reply(4))?;
-        wait_for(
-            &rx,
-            &mut transcript,
-            deadline,
-            "playback_changed playing",
-            |v| {
-                v.get("event").and_then(Value::as_str) == Some("playback_changed")
-                    && v.pointer("/playback/state").and_then(Value::as_str) == Some("playing")
-            },
-        )?;
-
-        send(&mut stdin, r#"{"v":1,"id":5,"cmd":"set_volume","volume":-6}"#)?;
-        wait_for(&rx, &mut transcript, deadline, "reply 5", is_reply(5))?;
-
-        // rate emits rating_changed before its reply.
-        send(&mut stdin, r#"{"v":1,"id":6,"cmd":"rate","rating":"love"}"#)?;
-        wait_for(&rx, &mut transcript, deadline, "rating_changed", is_event("rating_changed"))?;
-        wait_for(&rx, &mut transcript, deadline, "reply 6", is_reply(6))?;
-
-        send(&mut stdin, r#"{"v":1,"id":7,"cmd":"next"}"#)?;
-        wait_for(&rx, &mut transcript, deadline, "reply 7", is_reply(7))?;
-        wait_for(
-            &rx,
-            &mut transcript,
-            deadline,
-            "second track_started",
-            |v| {
-                v.get("event").and_then(Value::as_str) == Some("track_started")
-                    && v.pointer("/track/title").and_then(Value::as_str) == Some("Test Signal Two")
-            },
-        )?;
-
-        send(&mut stdin, r#"{"v":1,"id":8,"cmd":"get_state"}"#)?;
-        wait_for(&rx, &mut transcript, deadline, "reply 8", is_reply(8))?;
-
-        send(&mut stdin, r#"{"v":1,"id":9,"cmd":"shutdown"}"#)?;
-        wait_for(&rx, &mut transcript, deadline, "reply 9", is_reply(9))?;
-        wait_for(&rx, &mut transcript, deadline, "exited", is_event("exited"))?;
-        Ok(())
-    })();
+        };
+        let r = scenario(&mut h);
+        transcript = h.transcript;
+        r
+    };
 
     // Stop the helper even if a wait failed.
     let wait_until = Instant::now() + Duration::from_secs(5);
@@ -205,9 +170,6 @@ fn run_transcript(helper: &Path) -> Result<Run, String> {
         }
     }
     thread::sleep(Duration::from_millis(100));
-    while let Ok(line) = rx.try_recv() {
-        transcript.push(line);
-    }
     let stderr = err_thread.join().unwrap_or_default();
     let _ = fs::remove_dir_all(&dir);
 
@@ -216,6 +178,170 @@ fn run_transcript(helper: &Path) -> Result<Run, String> {
         lines: transcript,
         stderr,
     })
+}
+
+fn is_event(name: &'static str) -> impl Fn(&Value) -> bool {
+    move |v| v.get("event").and_then(Value::as_str) == Some(name)
+}
+
+fn is_reply(id: u64) -> impl Fn(&Value) -> bool {
+    move |v| {
+        v.get("id").and_then(Value::as_u64) == Some(id) && v.get("ok").is_some()
+    }
+}
+
+fn basic_scenario(h: &mut Harness) -> Result<(), String> {
+    h.wait("stations event", is_event("stations"))?;
+
+    h.send(r#"{"v":1,"id":1,"cmd":"get_state"}"#)?;
+    h.wait("reply 1", is_reply(1))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":2,"cmd":"select_station","station":"{STATION_ROCK}"}}"#
+    ))?;
+    h.wait("reply 2", is_reply(2))?;
+    h.wait("track_started", is_event("track_started"))?;
+
+    thread::sleep(Duration::from_millis(250));
+    h.send(r#"{"v":1,"id":3,"cmd":"pause"}"#)?;
+    h.wait("reply 3", is_reply(3))?;
+    h.wait("playback_changed paused", |v| {
+        v.get("event").and_then(Value::as_str) == Some("playback_changed")
+            && v.pointer("/playback/state").and_then(Value::as_str) == Some("paused")
+    })?;
+
+    h.send(r#"{"v":1,"id":4,"cmd":"play"}"#)?;
+    h.wait("reply 4", is_reply(4))?;
+    h.wait("playback_changed playing", |v| {
+        v.get("event").and_then(Value::as_str) == Some("playback_changed")
+            && v.pointer("/playback/state").and_then(Value::as_str) == Some("playing")
+    })?;
+
+    h.send(r#"{"v":1,"id":5,"cmd":"set_volume","volume":-6}"#)?;
+    h.wait("reply 5", is_reply(5))?;
+
+    // rate emits rating_changed before its reply.
+    h.send(r#"{"v":1,"id":6,"cmd":"rate","rating":"love"}"#)?;
+    h.wait("rating_changed", is_event("rating_changed"))?;
+    h.wait("reply 6", is_reply(6))?;
+
+    h.send(r#"{"v":1,"id":7,"cmd":"next"}"#)?;
+    h.wait("reply 7", is_reply(7))?;
+    h.wait("second track_started", |v| {
+        v.get("event").and_then(Value::as_str) == Some("track_started")
+            && v.pointer("/track/title").and_then(Value::as_str) == Some("Test Signal Two")
+    })?;
+
+    h.send(r#"{"v":1,"id":8,"cmd":"get_state"}"#)?;
+    h.wait("reply 8", is_reply(8))?;
+
+    h.send(r#"{"v":1,"id":9,"cmd":"shutdown"}"#)?;
+    h.wait("reply 9", is_reply(9))?;
+    h.wait("exited", is_event("exited"))?;
+    Ok(())
+}
+
+fn management_scenario(h: &mut Harness) -> Result<(), String> {
+    h.wait("stations event", is_event("stations"))?;
+
+    h.send(r#"{"v":1,"id":1,"cmd":"search_music","query":"fixture"}"#)?;
+    h.wait("reply 1", is_reply(1))?;
+    h.wait("search_results", is_event("search_results"))?;
+
+    h.send(r#"{"v":1,"id":2,"cmd":"create_station","query":"fixture"}"#)?;
+    h.wait("reply 2", is_reply(2))?;
+    h.wait("stations after create", is_event("stations"))?;
+
+    h.send(r#"{"v":1,"id":3,"cmd":"create_station_from_music","music_id":"genre-1"}"#)?;
+    h.wait("reply 3", is_reply(3))?;
+    h.wait("stations after create from music", is_event("stations"))?;
+
+    h.send(r#"{"v":1,"id":4,"cmd":"add_shared_station","station_id":"12345"}"#)?;
+    h.wait("reply 4", is_reply(4))?;
+    h.wait("stations after shared", is_event("stations"))?;
+
+    h.send(r#"{"v":1,"id":5,"cmd":"get_settings"}"#)?;
+    h.wait("reply 5", is_reply(5))?;
+    h.wait("account_settings 5", is_event("account_settings"))?;
+
+    h.send(r#"{"v":1,"id":6,"cmd":"set_settings","explicit_content_filter":true}"#)?;
+    h.wait("account_settings 6", is_event("account_settings"))?;
+    h.wait("reply 6", is_reply(6))?;
+
+    h.send(r#"{"v":1,"id":7,"cmd":"get_genre_stations"}"#)?;
+    h.wait("genre_stations", is_event("genre_stations"))?;
+    h.wait("reply 7", is_reply(7))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":8,"cmd":"get_station_info","station":"{STATION_ROCK}"}}"#
+    ))?;
+    h.wait("station_info", is_event("station_info"))?;
+    h.wait("reply 8", is_reply(8))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":9,"cmd":"get_station_modes","station":"{STATION_ROCK}"}}"#
+    ))?;
+    h.wait("station_modes", is_event("station_modes"))?;
+    h.wait("reply 9", is_reply(9))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":10,"cmd":"set_station_mode","station":"{STATION_ROCK}","mode_id":2}}"#
+    ))?;
+    h.wait("station_modes set", is_event("station_modes"))?;
+    h.wait("reply 10", is_reply(10))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":11,"cmd":"rename_station","station":"{STATION_ROCK}","name":"  Renamed Rock  "}}"#
+    ))?;
+    h.wait("reply 11", is_reply(11))?;
+    h.wait("stations after rename", is_event("stations"))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":12,"cmd":"select_station","station":"{STATION_ROCK}"}}"#
+    ))?;
+    h.wait("reply 12", is_reply(12))?;
+    h.wait("track_started", is_event("track_started"))?;
+
+    h.send(r#"{"v":1,"id":13,"cmd":"bookmark","kind":"song"}"#)?;
+    h.wait("reply 13", is_reply(13))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":14,"cmd":"add_seed","station":"{STATION_ROCK}","music_id":"artist-token-1"}}"#
+    ))?;
+    h.wait("reply 14", is_reply(14))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":15,"cmd":"delete_seed","station":"{STATION_ROCK}","kind":"artist","seed_id":"seed-artist-1"}}"#
+    ))?;
+    h.wait("station_info after seed", is_event("station_info"))?;
+    h.wait("reply 15", is_reply(15))?;
+
+    h.send(&format!(
+        r#"{{"v":1,"id":16,"cmd":"delete_feedback","station":"{STATION_ROCK}","feedback_id":"fb-up-1"}}"#
+    ))?;
+    h.wait("station_info after feedback", is_event("station_info"))?;
+    h.wait("reply 16", is_reply(16))?;
+
+    h.send(r#"{"v":1,"id":17,"cmd":"set_quickmix","stations":["2002"]}"#)?;
+    h.wait("reply 17", is_reply(17))?;
+    h.wait("stations after quickmix", is_event("stations"))?;
+
+    h.send(r#"{"v":1,"id":18,"cmd":"create_station_from_track","kind":"song"}"#)?;
+    h.wait("reply 18", is_reply(18))?;
+    h.wait("stations after track", is_event("stations"))?;
+
+    h.send(r#"{"v":1,"id":19,"cmd":"delete_station","station":"2002"}"#)?;
+    h.wait("reply 19", is_reply(19))?;
+    h.wait("stations after delete", is_event("stations"))?;
+
+    h.send(r#"{"v":1,"id":20,"cmd":"shutdown"}"#)?;
+    h.wait("reply 20", is_reply(20))?;
+    h.wait("exited", is_event("exited"))?;
+    Ok(())
+}
+
+fn run_transcript(helper: &Path) -> Result<Run, String> {
+    run_scenario(helper, basic_scenario)
 }
 
 fn normalize(v: &mut Value) {
@@ -268,6 +394,50 @@ fn control_basic_transcript() {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pianobar")));
 
     let run = run_transcript(&helper)
+        .unwrap_or_else(|e| panic!("helper {}: {e}", helper.display()));
+    let lines = canonical_lines(&run.lines);
+
+    if std::env::var_os("PIANOBOX_UPDATE_GOLDEN").is_some() {
+        fs::write(&golden_path, lines.join("\n") + "\n").unwrap();
+        println!(
+            "updated golden {} ({} lines) from {}",
+            golden_path.display(),
+            lines.len(),
+            helper.display()
+        );
+        return;
+    }
+
+    let golden = fs::read_to_string(&golden_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", golden_path.display()));
+    let want: Vec<String> = golden
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    if lines != want {
+        let missing: Vec<_> = want.iter().filter(|l| !lines.contains(l)).collect();
+        let extra: Vec<_> = lines.iter().filter(|l| !want.contains(l)).collect();
+        panic!(
+            "transcript from {} differs from {}\nmissing (in golden, not in run):\n{}\nextra (in run, not in golden):\n{}\nstderr:\n{}",
+            helper.display(),
+            golden_path.display(),
+            missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"),
+            extra.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n"),
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn control_management_transcript() {
+    let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden/control-management.jsonl");
+    let helper = std::env::var_os("PIANOBOX_HELPER_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pianobar")));
+
+    let run = run_scenario(&helper, management_scenario)
         .unwrap_or_else(|e| panic!("helper {}: {e}", helper.display()));
     let lines = canonical_lines(&run.lines);
 

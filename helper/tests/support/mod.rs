@@ -389,7 +389,6 @@ fn rpc_response(method: &str, body: &Value, fx: &Fixture) -> Value {
         | "station.deleteMusic"
         | "station.deleteFeedback"
         | "user.changeSettings"
-        | "station.createStation"
         | "station.transformSharedStation" => json!({ "stat": "ok", "result": {} }),
         _ => json!({
             "stat": "fail",
