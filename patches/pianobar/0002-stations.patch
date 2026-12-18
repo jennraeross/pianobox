@@ -1,0 +1,153 @@
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* --exclude=clean2 clean2/src/control.c src/src/control.c
+--- clean2/src/control.c	2026-12-17 14:49:00
++++ src/src/control.c	2026-12-17 14:50:24
+@@ -503,6 +503,44 @@
+ 		return;
+ 	}
+ 
++	if (strcmp (cmd, "create_station") == 0) {
++		json_object *jquery = NULL;
++		if (!json_object_object_get_ex (req, "query", &jquery) ||
++				!json_object_is_type (jquery, json_type_string)) {
++			replyError (id, "create_station needs a query");
++			return;
++		}
++		const char *error = BarUiActCreateStationFromQuery (app,
++				json_object_get_string (jquery));
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOk (id);
++		emitStations (app);
++		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "delete_station") == 0) {
++		json_object *jstation = NULL;
++		if (!json_object_object_get_ex (req, "station", &jstation) ||
++				!json_object_is_type (jstation, json_type_string)) {
++			replyError (id, "delete_station needs a station id");
++			return;
++		}
++		const char *error = BarUiActDeleteStationById (app,
++				json_object_get_string (jstation));
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOk (id);
++		emitStations (app);
++		emitState (app, false);
++		return;
++	}
++
+ 	if (strcmp (cmd, "shutdown") == 0) {
+ 		replyOk (id);
+ 		BarControlEmitExited ("shutdown");
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* --exclude=clean2 clean2/src/ui_act.c src/src/ui_act.c
+--- clean2/src/ui_act.c	2026-12-17 14:49:00
++++ src/src/ui_act.c	2026-12-17 14:50:24
+@@ -29,6 +29,7 @@
+ #include <unistd.h>
+ #include <pthread.h>
+ #include <assert.h>
++#include <stdio.h>
+ #include <string.h>
+ 
+ #include "ui.h"
+@@ -247,6 +248,81 @@
+ 	app->nextStation = station;
+ 	drainPlaylist (app);
+ 	return true;
++}
++
++/*	create a station from a search query
++ *	@return NULL on success, or an error message
++ */
++const char *BarUiActCreateStationFromQuery (BarApp_t *app, const char *query) {
++	static char errorBuf[256];
++	PianoRequestDataSearch_t searchData;
++	PianoReturn_t pRet;
++	CURLcode wRet;
++	char *token = NULL;
++
++	if (app == NULL || query == NULL || query[0] == '\0') {
++		return "create_station needs a query";
++	}
++	memset (&searchData, 0, sizeof (searchData));
++	searchData.searchStr = (char *) query;
++	if (BarUiPianoCall (app, PIANO_REQUEST_SEARCH, &searchData, &pRet, &wRet)) {
++		if (searchData.searchResult.artists != NULL &&
++				searchData.searchResult.artists->musicId != NULL) {
++			token = strdup (searchData.searchResult.artists->musicId);
++		} else if (searchData.searchResult.songs != NULL &&
++				searchData.searchResult.songs->musicId != NULL) {
++			token = strdup (searchData.searchResult.songs->musicId);
++		}
++		PianoDestroySearchResult (&searchData.searchResult);
++	}
++	if (token == NULL) {
++		return "no match found for that name";
++	}
++
++	PianoRequestDataCreateStation_t reqData;
++	reqData.token = token;
++	reqData.type = PIANO_MUSICTYPE_INVALID;
++	bool ok = BarUiPianoCall (app, PIANO_REQUEST_CREATE_STATION, &reqData, &pRet, &wRet);
++	free (token);
++	if (!ok) {
++		snprintf (errorBuf, sizeof (errorBuf), "create station failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
++/*	delete a station by id
++ *	@return NULL on success, or an error message
++ */
++const char *BarUiActDeleteStationById (BarApp_t *app, const char *stationId) {
++	static char errorBuf[256];
++	PianoReturn_t pRet;
++	CURLcode wRet;
++	PianoStation_t *station;
++
++	if (app == NULL || stationId == NULL || stationId[0] == '\0') {
++		return "delete_station needs a station id";
++	}
++	station = PianoFindStationById (app->ph.stations, stationId);
++	if (station == NULL) {
++		return "station not found";
++	}
++	if (!BarTransformIfShared (app, station)) {
++		return "cannot delete this station";
++	}
++	bool isCurrent = (station == app->curStation);
++	if (!BarUiPianoCall (app, PIANO_REQUEST_DELETE_STATION, station, &pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "delete station failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	if (isCurrent) {
++		drainPlaylist (app);
++		app->nextStation = NULL;
++		app->curStation = NULL;
++	}
++	return NULL;
+ }
+ 
+ /*	delete current station
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* --exclude=clean2 clean2/src/ui_act.h src/src/ui_act.h
+--- clean2/src/ui_act.h	2026-12-17 14:49:00
++++ src/src/ui_act.h	2026-12-17 14:50:24
+@@ -29,6 +29,8 @@
+ #include "ui_dispatch.h"
+ 
+ bool BarUiActSelectStationById (BarApp_t *app, const char *stationId);
++const char *BarUiActCreateStationFromQuery (BarApp_t *app, const char *query);
++const char *BarUiActDeleteStationById (BarApp_t *app, const char *stationId);
+ 
+ #define BarUiActCallback(name) void name (BarApp_t *app, \
+ 		PianoStation_t *selStation, PianoSong_t *selSong, \

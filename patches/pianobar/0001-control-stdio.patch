@@ -1,0 +1,1073 @@
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/Makefile work/Makefile
+--- clean/Makefile	2024-12-21 04:41:13
++++ work/Makefile	2026-12-17 13:27:30
+@@ -32,7 +32,8 @@
+ 		${PIANOBAR_DIR}/ui_act.c \
+ 		${PIANOBAR_DIR}/ui.c \
+ 		${PIANOBAR_DIR}/ui_readline.c \
+-		${PIANOBAR_DIR}/ui_dispatch.c
++		${PIANOBAR_DIR}/ui_dispatch.c \
++		${PIANOBAR_DIR}/control.c
+ PIANOBAR_OBJ:=${PIANOBAR_SRC:.c=.o}
+ 
+ LIBPIANO_DIR:=src/libpiano
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/src/control.c work/src/control.c
+--- clean/src/control.c	1969-12-31 17:00:00
++++ work/src/control.c	2026-12-17 13:33:05
+@@ -0,0 +1,643 @@
++/*
++Copyright (c) 2026
++	Pianobox contributors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in
++all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++THE SOFTWARE.
++*/
++
++/* JSON-lines control channel for the Pianobox frontend. */
++
++#include "config.h"
++
++#include <errno.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/select.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <curl/curl.h>
++#include <json.h>
++#include <piano.h>
++
++#include "control.h"
++#include "main.h"
++#include "player.h"
++#include "ui.h"
++#include "ui_dispatch.h"
++#include "ui_act.h"
++
++#define BAR_CONTROL_PROTOCOL 1
++#define BAR_CONTROL_INPUT_MAX 65536
++#define BAR_CONTROL_VOLUME_MIN -30
++#define BAR_CONTROL_VOLUME_MAX 5
++
++static BarApp_t *controlApp = NULL;
++static bool controlEnabled = false;
++static char inputBuf[BAR_CONTROL_INPUT_MAX];
++static size_t inputLen = 0;
++static time_t lastProgress = 0;
++static bool exitedEmitted = false;
++
++static void emitJson (json_object *j) {
++	if (j == NULL) {
++		return;
++	}
++	const char *line = json_object_to_json_string_ext (j,
++			JSON_C_TO_STRING_PLAIN);
++	fputs (line, stdout);
++	fputc ('\n', stdout);
++	fflush (stdout);
++	json_object_put (j);
++}
++
++static json_object *newEvent (const char *name) {
++	json_object *ev = json_object_new_object ();
++	json_object_object_add (ev, "v", json_object_new_int (BAR_CONTROL_PROTOCOL));
++	json_object_object_add (ev, "event", json_object_new_string (name));
++	return ev;
++}
++
++static json_object *newReply (int id, bool ok) {
++	json_object *reply = json_object_new_object ();
++	json_object_object_add (reply, "v", json_object_new_int (BAR_CONTROL_PROTOCOL));
++	json_object_object_add (reply, "id", json_object_new_int (id));
++	json_object_object_add (reply, "ok", json_object_new_boolean (ok));
++	return reply;
++}
++
++static void replyOk (int id) {
++	emitJson (newReply (id, true));
++}
++
++static void replyError (int id, const char *message) {
++	json_object *reply = newReply (id, false);
++	json_object_object_add (reply, "error",
++			json_object_new_string (message == NULL ? "unknown error" : message));
++	emitJson (reply);
++}
++
++static void addString (json_object *o, const char *key, const char *value) {
++	json_object_object_add (o, key,
++			json_object_new_string (value == NULL ? "" : value));
++}
++
++static json_object *songToJson (const PianoSong_t *song) {
++	if (song == NULL) {
++		return json_object_new_null ();
++	}
++	json_object *o = json_object_new_object ();
++	addString (o, "id", song->musicId);
++	addString (o, "title", song->title);
++	addString (o, "artist", song->artist);
++	addString (o, "album", song->album);
++	addString (o, "cover_art", song->coverArt);
++	addString (o, "detail_url", song->detailUrl);
++	addString (o, "station_id", song->stationId);
++	json_object_object_add (o, "duration",
++			json_object_new_int ((int) song->length));
++	json_object_object_add (o, "rating",
++			json_object_new_int ((int) song->rating));
++	return o;
++}
++
++static json_object *stationToJson (const PianoStation_t *station) {
++	if (station == NULL) {
++		return json_object_new_null ();
++	}
++	json_object *o = json_object_new_object ();
++	addString (o, "id", station->id);
++	addString (o, "name", station->name);
++	json_object_object_add (o, "is_quickmix",
++			json_object_new_boolean (station->isQuickMix != 0));
++	json_object_object_add (o, "use_quickmix",
++			json_object_new_boolean (station->useQuickMix != 0));
++	json_object_object_add (o, "is_creator",
++			json_object_new_boolean (station->isCreator != 0));
++	return o;
++}
++
++static json_object *stationsToJson (PianoStation_t *stations) {
++	json_object *a = json_object_new_array ();
++	PianoStation_t *station = stations;
++	PianoListForeachP (station) {
++		json_object_array_add (a, stationToJson (station));
++	}
++	return a;
++}
++
++static json_object *queueToJson (const BarApp_t *app) {
++	json_object *a = json_object_new_array ();
++	if (app->playlist != NULL) {
++		PianoSong_t *song = PianoListNextP (app->playlist);
++		PianoListForeachP (song) {
++			json_object_array_add (a, songToJson (song));
++		}
++	}
++	return a;
++}
++
++static json_object *historyToJson (const BarApp_t *app) {
++	json_object *a = json_object_new_array ();
++	PianoSong_t *song = app->songHistory;
++	PianoListForeachP (song) {
++		json_object_array_add (a, songToJson (song));
++	}
++	return a;
++}
++
++static json_object *buildPlayback (BarApp_t *app, bool starting) {
++	json_object *pb = json_object_new_object ();
++	unsigned int elapsed, duration;
++	bool paused;
++	BarPlayerMode mode;
++
++	pthread_mutex_lock (&app->player.lock);
++	elapsed = app->player.songPlayed;
++	duration = app->player.songDuration;
++	paused = app->player.doPause;
++	mode = app->player.mode;
++	pthread_mutex_unlock (&app->player.lock);
++
++	if (app->playlist != NULL && duration == 0) {
++		duration = app->playlist->length;
++	}
++
++	const char *state;
++	if (app->playlist == NULL) {
++		state = "stopped";
++	} else if (starting) {
++		state = paused ? "paused" : "loading";
++	} else if (mode == PLAYER_PLAYING) {
++		state = paused ? "paused" : "playing";
++	} else if (mode == PLAYER_WAITING) {
++		state = "loading";
++	} else {
++		state = "stopped";
++	}
++
++	json_object_object_add (pb, "state", json_object_new_string (state));
++	json_object_object_add (pb, "paused", json_object_new_boolean (paused));
++	json_object_object_add (pb, "elapsed", json_object_new_int ((int) elapsed));
++	json_object_object_add (pb, "duration", json_object_new_int ((int) duration));
++	json_object_object_add (pb, "volume",
++			json_object_new_int (app->settings.volume));
++	return pb;
++}
++
++static json_object *buildState (BarApp_t *app, bool starting) {
++	json_object *state = json_object_new_object ();
++	json_object_object_add (state, "logged_in",
++			json_object_new_boolean (app->ph.stations != NULL));
++	json_object_object_add (state, "station", stationToJson (app->curStation));
++	json_object_object_add (state, "stations", stationsToJson (app->ph.stations));
++	json_object_object_add (state, "track", songToJson (app->playlist));
++	json_object_object_add (state, "playback", buildPlayback (app, starting));
++	json_object_object_add (state, "queue", queueToJson (app));
++	json_object_object_add (state, "history", historyToJson (app));
++	return state;
++}
++
++static void emitState (BarApp_t *app, bool starting) {
++	json_object *ev = newEvent ("state");
++	json_object_object_add (ev, "state", buildState (app, starting));
++	emitJson (ev);
++}
++
++static void emitStations (BarApp_t *app) {
++	json_object *ev = newEvent ("stations");
++	json_object_object_add (ev, "stations", stationsToJson (app->ph.stations));
++	emitJson (ev);
++}
++
++static void emitStationChanged (const PianoStation_t *station) {
++	json_object *ev = newEvent ("station_changed");
++	json_object_object_add (ev, "station", stationToJson (station));
++	emitJson (ev);
++}
++
++static void emitTrackStarted (const PianoSong_t *song) {
++	json_object *ev = newEvent ("track_started");
++	json_object_object_add (ev, "track", songToJson (song));
++	emitJson (ev);
++}
++
++static void emitRatingChanged (const PianoSong_t *song, const char *rating) {
++	json_object *ev = newEvent ("rating_changed");
++	json_object_object_add (ev, "track", songToJson (song));
++	json_object_object_add (ev, "rating", json_object_new_string (rating));
++	emitJson (ev);
++}
++
++static void emitQueue (BarApp_t *app) {
++	json_object *ev = newEvent ("queue");
++	json_object_object_add (ev, "queue", queueToJson (app));
++	emitJson (ev);
++}
++
++void BarControlEmitHistory (BarApp_t *app) {
++	if (!controlEnabled || app == NULL) {
++		return;
++	}
++	json_object *ev = newEvent ("history");
++	json_object_object_add (ev, "history", historyToJson (app));
++	emitJson (ev);
++}
++
++static void emitPlaybackChanged (BarApp_t *app) {
++	json_object *ev = newEvent ("playback_changed");
++	json_object_object_add (ev, "playback", buildPlayback (app, false));
++	emitJson (ev);
++}
++
++static void emitProgress (BarApp_t *app) {
++	json_object *ev = newEvent ("progress");
++	json_object_object_add (ev, "playback", buildPlayback (app, false));
++	emitJson (ev);
++}
++
++void BarControlEmitExplanation (const char *text) {
++	if (!controlEnabled) {
++		return;
++	}
++	json_object *ev = newEvent ("explanation");
++	json_object_object_add (ev, "text",
++			json_object_new_string (text == NULL ? "" : text));
++	emitJson (ev);
++}
++
++void BarControlEmitError (const char *message) {
++	if (!controlEnabled) {
++		return;
++	}
++	json_object *ev = newEvent ("error");
++	json_object_object_add (ev, "message",
++			json_object_new_string (message == NULL ? "unknown error" : message));
++	emitJson (ev);
++}
++
++void BarControlEmitExited (const char *reason) {
++	if (!controlEnabled || exitedEmitted) {
++		return;
++	}
++	exitedEmitted = true;
++	json_object *ev = newEvent ("exited");
++	json_object_object_add (ev, "reason",
++			json_object_new_string (reason == NULL ? "shutdown" : reason));
++	emitJson (ev);
++}
++
++void BarControlInit (BarApp_t *app, bool enabled) {
++	controlApp = app;
++	controlEnabled = enabled;
++	inputLen = 0;
++	lastProgress = 0;
++	exitedEmitted = false;
++
++	if (!enabled) {
++		return;
++	}
++
++	json_object *ev = newEvent ("ready");
++	json_object_object_add (ev, "version",
++			json_object_new_string (PACKAGE " " VERSION));
++	json_object_object_add (ev, "protocol",
++			json_object_new_int (BAR_CONTROL_PROTOCOL));
++	emitJson (ev);
++}
++
++bool BarControlIsEnabled (void) {
++	return controlEnabled;
++}
++
++void BarControlOnEvent (const char *type, const PianoStation_t *curStation,
++		const PianoSong_t *curSong, player_t *player,
++		PianoStation_t *stations, PianoReturn_t pRet, CURLcode wRet) {
++	BarApp_t *app = controlApp;
++
++	if (!controlEnabled || app == NULL || type == NULL) {
++		return;
++	}
++
++	if (pRet != PIANO_RET_OK || wRet != CURLE_OK) {
++		char message[512];
++		if (wRet != CURLE_OK) {
++			snprintf (message, sizeof (message), "%s: %s (%s)", type,
++					PianoErrorToStr (pRet), curl_easy_strerror (wRet));
++		} else {
++			snprintf (message, sizeof (message), "%s: %s", type,
++					PianoErrorToStr (pRet));
++		}
++		BarControlEmitError (message);
++	}
++
++	if (strcmp (type, "userlogin") == 0) {
++		if (pRet == PIANO_RET_OK) {
++			json_object *ev = newEvent ("logged_in");
++			emitJson (ev);
++		}
++		emitState (app, false);
++	} else if (strcmp (type, "usergetstations") == 0) {
++		emitStations (app);
++		emitState (app, false);
++	} else if (strcmp (type, "stationfetchplaylist") == 0) {
++		if (curStation != NULL) {
++			emitStationChanged (curStation);
++		}
++		emitQueue (app);
++		emitState (app, false);
++	} else if (strcmp (type, "songstart") == 0) {
++		lastProgress = 0;
++		if (curSong != NULL) {
++			emitTrackStarted (curSong);
++		}
++		emitState (app, true);
++	} else if (strcmp (type, "songfinish") == 0) {
++		emitState (app, false);
++	} else if (strcmp (type, "songlove") == 0) {
++		if (curSong != NULL) {
++			emitRatingChanged (curSong, "love");
++		}
++		emitState (app, false);
++	} else if (strcmp (type, "songban") == 0) {
++		if (curSong != NULL) {
++			emitRatingChanged (curSong, "ban");
++		}
++		emitState (app, false);
++	} else if (strcmp (type, "songshelf") == 0) {
++		if (curSong != NULL) {
++			emitRatingChanged (curSong, "tired");
++		}
++		emitState (app, false);
++	} else if (strcmp (type, "songexplain") == 0) {
++		emitState (app, false);
++	} else if (strcmp (type, "songbookmark") == 0 ||
++			strcmp (type, "artistbookmark") == 0) {
++		emitState (app, false);
++	}
++}
++
++static void handleCommand (BarApp_t *app, int id, const char *cmd,
++		json_object *req) {
++	if (strcmp (cmd, "get_state") == 0) {
++		json_object *reply = newReply (id, true);
++		json_object_object_add (reply, "state", buildState (app, false));
++		emitJson (reply);
++		return;
++	}
++
++	if (strcmp (cmd, "select_station") == 0) {
++		json_object *jstation = NULL;
++		if (!json_object_object_get_ex (req, "station", &jstation) ||
++				!json_object_is_type (jstation, json_type_string)) {
++			replyError (id, "select_station needs a station id");
++			return;
++		}
++		const char *stationId = json_object_get_string (jstation);
++		if (!BarUiActSelectStationById (app, stationId)) {
++			replyError (id, "station not found");
++			return;
++		}
++		replyOk (id);
++		return;
++	}
++
++	if (strcmp (cmd, "play") == 0) {
++		BarUiActPlay (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		replyOk (id);
++		emitPlaybackChanged (app);
++		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "pause") == 0) {
++		BarUiActPause (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		replyOk (id);
++		emitPlaybackChanged (app);
++		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "next") == 0) {
++		if (app->playlist == NULL) {
++			replyError (id, "no track is playing");
++			return;
++		}
++		BarUiActSkipSong (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		replyOk (id);
++		return;
++	}
++
++	if (strcmp (cmd, "set_volume") == 0) {
++		json_object *jvolume = NULL;
++		if (!json_object_object_get_ex (req, "volume", &jvolume) ||
++				!json_object_is_type (jvolume, json_type_int)) {
++			replyError (id, "set_volume needs an integer volume");
++			return;
++		}
++		int volume = json_object_get_int (jvolume);
++		if (volume < BAR_CONTROL_VOLUME_MIN) {
++			volume = BAR_CONTROL_VOLUME_MIN;
++		} else if (volume > BAR_CONTROL_VOLUME_MAX) {
++			volume = BAR_CONTROL_VOLUME_MAX;
++		}
++		app->settings.volume = volume;
++		BarPlayerSetVolume (&app->player);
++		replyOk (id);
++		emitPlaybackChanged (app);
++		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "rate") == 0) {
++		json_object *jrating = NULL;
++		if (!json_object_object_get_ex (req, "rating", &jrating) ||
++				!json_object_is_type (jrating, json_type_string)) {
++			replyError (id, "rate needs a rating: love, ban or tired");
++			return;
++		}
++		if (app->playlist == NULL || app->curStation == NULL) {
++			replyError (id, "no track is playing");
++			return;
++		}
++		const char *rating = json_object_get_string (jrating);
++		if (strcmp (rating, "love") == 0) {
++			BarUiActLoveSong (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		} else if (strcmp (rating, "ban") == 0) {
++			BarUiActBanSong (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		} else if (strcmp (rating, "tired") == 0) {
++			BarUiActTempBanSong (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		} else {
++			replyError (id, "rating must be love, ban or tired");
++			return;
++		}
++		replyOk (id);
++		return;
++	}
++
++	if (strcmp (cmd, "explain") == 0) {
++		if (app->playlist == NULL || app->curStation == NULL) {
++			replyError (id, "no track is playing");
++			return;
++		}
++		BarUiActExplain (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		replyOk (id);
++		return;
++	}
++
++	if (strcmp (cmd, "shutdown") == 0) {
++		replyOk (id);
++		BarControlEmitExited ("shutdown");
++		BarUiActQuit (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		return;
++	}
++
++	replyError (id, "unknown command");
++}
++
++static void handleLine (BarApp_t *app, char *line) {
++	size_t len = strlen (line);
++	if (len > 0 && line[len - 1] == '\r') {
++		line[len - 1] = '\0';
++	}
++	if (line[0] == '\0') {
++		return;
++	}
++
++	json_object *req = json_tokener_parse (line);
++	if (req == NULL || !json_object_is_type (req, json_type_object)) {
++		BarControlEmitError ("invalid JSON request");
++		if (req != NULL) {
++			json_object_put (req);
++		}
++		return;
++	}
++
++	int id = -1;
++	json_object *jid = NULL;
++	if (json_object_object_get_ex (req, "id", &jid)) {
++		id = json_object_get_int (jid);
++	}
++
++	json_object *jv = NULL;
++	if (json_object_object_get_ex (req, "v", &jv)) {
++		if (json_object_get_int (jv) != BAR_CONTROL_PROTOCOL) {
++			replyError (id, "unsupported protocol version");
++			json_object_put (req);
++			return;
++		}
++	}
++
++	json_object *jcmd = NULL;
++	if (!json_object_object_get_ex (req, "cmd", &jcmd) ||
++			!json_object_is_type (jcmd, json_type_string)) {
++		replyError (id, "missing cmd");
++		json_object_put (req);
++		return;
++	}
++
++	handleCommand (app, id, json_object_get_string (jcmd), req);
++	json_object_put (req);
++}
++
++void BarControlPoll (BarApp_t *app) {
++	if (!controlEnabled || app == NULL) {
++		return;
++	}
++
++	fd_set set;
++	struct timeval timeout;
++	FD_ZERO (&set);
++	FD_SET (STDIN_FILENO, &set);
++	timeout.tv_sec = 0;
++	timeout.tv_usec = 100000;
++
++	int ready = select (STDIN_FILENO + 1, &set, NULL, NULL, &timeout);
++	if (ready < 0) {
++		if (errno == EINTR) {
++			return;
++		}
++		BarControlEmitError ("control select failed");
++		return;
++	}
++	if (ready == 0) {
++		return;
++	}
++
++	char buf[4096];
++	ssize_t n = read (STDIN_FILENO, buf, sizeof (buf));
++	if (n == 0) {
++		BarControlEmitExited ("stdin_closed");
++		BarUiActQuit (app, app->curStation, app->playlist, BAR_DC_GLOBAL);
++		return;
++	}
++	if (n < 0) {
++		if (errno == EINTR || errno == EAGAIN) {
++			return;
++		}
++		BarControlEmitError ("control read failed");
++		return;
++	}
++
++	if (inputLen + (size_t) n >= sizeof (inputBuf)) {
++		BarControlEmitError ("control input line too long");
++		inputLen = 0;
++		return;
++	}
++	memcpy (inputBuf + inputLen, buf, (size_t) n);
++	inputLen += (size_t) n;
++
++	size_t start = 0;
++	for (size_t i = 0; i < inputLen; i++) {
++		if (inputBuf[i] == '\n') {
++			inputBuf[i] = '\0';
++			if (i > start) {
++				handleLine (app, inputBuf + start);
++			}
++			start = i + 1;
++		}
++	}
++	if (start > 0) {
++		memmove (inputBuf, inputBuf + start, inputLen - start);
++		inputLen -= start;
++	}
++}
++
++void BarControlTick (BarApp_t *app) {
++	if (!controlEnabled || app == NULL || app->doQuit || app->playlist == NULL) {
++		return;
++	}
++
++	BarPlayerMode mode;
++	pthread_mutex_lock (&app->player.lock);
++	mode = app->player.mode;
++	pthread_mutex_unlock (&app->player.lock);
++	if (mode != PLAYER_PLAYING) {
++		return;
++	}
++
++	time_t now = time (NULL);
++	if (now == lastProgress) {
++		return;
++	}
++	lastProgress = now;
++	emitProgress (app);
++}
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/src/control.h work/src/control.h
+--- clean/src/control.h	1969-12-31 17:00:00
++++ work/src/control.h	2026-12-17 13:33:05
+@@ -0,0 +1,43 @@
++/*
++Copyright (c) 2026
++	Pianobox contributors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in
++all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++THE SOFTWARE.
++*/
++
++#pragma once
++
++#include <stdbool.h>
++
++#include <curl/curl.h>
++#include <piano.h>
++
++#include "main.h"
++
++void BarControlInit (BarApp_t *app, bool enabled);
++bool BarControlIsEnabled (void);
++void BarControlPoll (BarApp_t *app);
++void BarControlTick (BarApp_t *app);
++void BarControlOnEvent (const char *type, const PianoStation_t *curStation,
++		const PianoSong_t *curSong, player_t *player,
++		PianoStation_t *stations, PianoReturn_t pRet, CURLcode wRet);
++void BarControlEmitHistory (BarApp_t *app);
++void BarControlEmitExplanation (const char *text);
++void BarControlEmitError (const char *message);
++void BarControlEmitExited (const char *reason);
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/src/main.c work/src/main.c
+--- clean/src/main.c	2024-12-21 04:41:13
++++ work/src/main.c	2026-12-17 13:33:05
+@@ -56,6 +56,7 @@
+ #include "ui.h"
+ #include "ui_dispatch.h"
+ #include "ui_readline.h"
++#include "control.h"
+ 
+ /*	authenticate user
+  */
+@@ -83,6 +84,13 @@
+ 		BarReadlineFds_t *input) {
+ 	bool usernameFromConfig = true;
+ 
++	if (BarControlIsEnabled () &&
++			(settings->username == NULL ||
++			(settings->password == NULL && settings->passwordCmd == NULL))) {
++		BarControlEmitError ("missing user or password in config");
++		return false;
++	}
++
+ 	if (settings->username == NULL) {
+ 		char nameBuf[100];
+ 
+@@ -190,8 +198,8 @@
+ 					"Error: Autostart station not found.\n");
+ 		}
+ 	}
+-	/* no autostart? ask the user */
+-	if (app->nextStation == NULL) {
++	/* no autostart? ask the user, unless the control channel will choose */
++	if (app->nextStation == NULL && !BarControlIsEnabled ()) {
+ 		app->nextStation = BarUiSelectStation (app, app->ph.stations,
+ 				"Select station: ", NULL, app->settings.autoselect);
+ 	}
+@@ -383,6 +391,9 @@
+ 				app->playlist = PianoListNextP (app->playlist);
+ 				histsong->head.next = NULL;
+ 				BarUiHistoryPrepend (app, histsong);
++				if (BarControlIsEnabled ()) {
++					BarControlEmitHistory (app);
++				}
+ 			}
+ 			if (app->playlist == NULL && app->nextStation != NULL && !app->doQuit) {
+ 				if (app->nextStation != app->curStation) {
+@@ -396,10 +407,16 @@
+ 			}
+ 		}
+ 
+-		BarMainHandleUserInput (app);
++		if (BarControlIsEnabled ()) {
++			BarControlPoll (app);
++			BarControlTick (app);
++		} else {
++			BarMainHandleUserInput (app);
++		}
+ 
+ 		/* show time */
+-		if (BarPlayerGetMode (player) == PLAYER_PLAYING) {
++		if (!BarControlIsEnabled () &&
++				BarPlayerGetMode (player) == PLAYER_PLAYING) {
+ 			BarMainPrintTime (app);
+ 		}
+ 	}
+@@ -429,13 +446,34 @@
+ 
+ int main (int argc, char **argv) {
+ 	static BarApp_t app;
++	const char *configPath = NULL;
++	bool controlMode = false;
+ 
++	for (int i = 1; i < argc; i++) {
++		if (strcmp (argv[i], "--config") == 0 && i + 1 < argc) {
++			configPath = argv[++i];
++		} else if (strcmp (argv[i], "--control") == 0 && i + 1 < argc) {
++			++i;
++			if (strcmp (argv[i], "stdio") == 0) {
++				controlMode = true;
++			} else {
++				fprintf (stderr, "Unknown control mode: %s\n", argv[i]);
++				return 2;
++			}
++		} else {
++			fprintf (stderr, "Unknown argument: %s\n", argv[i]);
++			return 2;
++		}
++	}
++
+ 	debugEnable();
+ 
+ 	memset (&app, 0, sizeof (app));
+ 
+ 	/* save terminal attributes, before disabling echoing */
+-	BarTermInit ();
++	if (!controlMode) {
++		BarTermInit ();
++	}
+ 
+ 	/* signals */
+ 	signal (SIGPIPE, SIG_IGN);
+@@ -449,6 +487,10 @@
+ 	BarPlayerInit (&app.player, &app.settings);
+ 
+ 	BarSettingsInit (&app.settings);
++	if (configPath != NULL) {
++		app.settings.configFile = strdup (configPath);
++	}
++	BarControlInit (&app, controlMode);
+ 	BarSettingsRead (&app.settings);
+ 
+ 	PianoReturn_t pret;
+@@ -478,23 +520,26 @@
+ 	FD_ZERO(&app.input.set);
+ 	app.input.fds[0] = STDIN_FILENO;
+ 	FD_SET(app.input.fds[0], &app.input.set);
++	app.input.fds[1] = -1;
+ 
+-	/* open fifo read/write so it won't EOF if nobody writes to it */
+-	assert (sizeof (app.input.fds) / sizeof (*app.input.fds) >= 2);
+-	app.input.fds[1] = open (app.settings.fifo, O_RDWR);
+-	if (app.input.fds[1] != -1) {
+-		struct stat s;
++	if (!controlMode) {
++		/* open fifo read/write so it won't EOF if nobody writes to it */
++		assert (sizeof (app.input.fds) / sizeof (*app.input.fds) >= 2);
++		app.input.fds[1] = open (app.settings.fifo, O_RDWR);
++		if (app.input.fds[1] != -1) {
++			struct stat s;
+ 
+-		/* check for file type, must be fifo */
+-		fstat (app.input.fds[1], &s);
+-		if (!S_ISFIFO (s.st_mode)) {
+-			BarUiMsg (&app.settings, MSG_ERR, "File at %s is not a fifo\n", app.settings.fifo);
+-			close (app.input.fds[1]);
+-			app.input.fds[1] = -1;
+-		} else {
+-			FD_SET(app.input.fds[1], &app.input.set);
+-			BarUiMsg (&app.settings, MSG_INFO, "Control fifo at %s opened\n",
+-					app.settings.fifo);
++			/* check for file type, must be fifo */
++			fstat (app.input.fds[1], &s);
++			if (!S_ISFIFO (s.st_mode)) {
++				BarUiMsg (&app.settings, MSG_ERR, "File at %s is not a fifo\n", app.settings.fifo);
++				close (app.input.fds[1]);
++				app.input.fds[1] = -1;
++			} else {
++				FD_SET(app.input.fds[1], &app.input.set);
++				BarUiMsg (&app.settings, MSG_INFO, "Control fifo at %s opened\n",
++						app.settings.fifo);
++			}
+ 		}
+ 	}
+ 	app.input.maxfd = app.input.fds[0] > app.input.fds[1] ? app.input.fds[0] :
+@@ -507,8 +552,13 @@
+ 		close (app.input.fds[1]);
+ 	}
+ 
+-	/* write statefile */
+-	BarSettingsWrite (app.curStation, &app.settings);
++	/* write statefile, except in control mode where the frontend owns state */
++	if (!controlMode) {
++		BarSettingsWrite (app.curStation, &app.settings);
++	}
++	if (BarControlIsEnabled ()) {
++		BarControlEmitExited ("shutdown");
++	}
+ 
+ 	PianoDestroy (&app.ph);
+ 	PianoDestroyPlaylist (app.songHistory);
+@@ -519,7 +569,9 @@
+ 	BarSettingsDestroy (&app.settings);
+ 
+ 	/* restore terminal attributes, zsh doesn't need this, bash does... */
+-	BarTermRestore ();
++	if (!controlMode) {
++		BarTermRestore ();
++	}
+ 
+ 	return 0;
+ }
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/src/settings.c work/src/settings.c
+--- clean/src/settings.c	2024-12-21 04:41:13
++++ work/src/settings.c	2026-12-17 13:27:30
+@@ -126,6 +126,7 @@
+ 	free (settings->listSongFormat);
+ 	free (settings->timeFormat);
+ 	free (settings->fifo);
++	free (settings->configFile);
+ 	free (settings->audioPipe);
+ 	free (settings->rpcHost);
+ 	free (settings->rpcTlsPort);
+@@ -146,7 +147,8 @@
+  *	@return nothing yet
+  */
+ void BarSettingsRead (BarSettings_t *settings) {
+-	char * const configfiles[] = {PACKAGE "/state", PACKAGE "/config"};
++	char *paths[2];
++	size_t pathCount = 0;
+ 	char * const userhome = BarSettingsGetHome ();
+ 	assert (userhome != NULL);
+ 	/* set xdg config path (if not set) */
+@@ -209,13 +211,19 @@
+ 	}
+ 
+ 	/* read config files */
+-	for (size_t j = 0; j < sizeof (configfiles) / sizeof (*configfiles); j++) {
++	if (settings->configFile != NULL) {
++		paths[pathCount++] = strdup (settings->configFile);
++	} else {
++		paths[pathCount++] = BarGetXdgConfigDir (PACKAGE "/state");
++		paths[pathCount++] = BarGetXdgConfigDir (PACKAGE "/config");
++	}
++	for (size_t j = 0; j < pathCount; j++) {
+ 		static const char *formatMsgPrefix = "format_msg_";
+ 		FILE *configfd;
+ 		char line[512];
+ 		size_t lineNum = 0;
+ 
+-		char * const path = BarGetXdgConfigDir (configfiles[j]);
++		char * const path = paths[j];
+ 		assert (path != NULL);
+ 		if ((configfd = fopen (path, "r")) == NULL) {
+ 			free (path);
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/src/settings.h work/src/settings.h
+--- clean/src/settings.h	2024-12-21 04:41:13
++++ work/src/settings.h	2026-12-17 13:27:30
+@@ -102,6 +102,7 @@
+ 	char *npStationFormat;
+ 	char *listSongFormat, *timeFormat;
+ 	char *fifo;
++	char *configFile;
+ 	char *rpcHost, *rpcTlsPort, *partnerUser, *partnerPassword, *device, *inkey, *outkey, *caBundle;
+ 	char *audioPipe;
+ 	char keys[BAR_KS_COUNT];
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/src/ui.c work/src/ui.c
+--- clean/src/ui.c	2024-12-21 04:41:13
++++ work/src/ui.c	2026-12-17 13:27:38
+@@ -42,6 +42,7 @@
+ #include "ui.h"
+ #include "debug.h"
+ #include "ui_readline.h"
++#include "control.h"
+ 
+ typedef int (*BarSortFunc_t) (const void *, const void *);
+ 
+@@ -93,6 +94,7 @@
+ void BarUiMsg (const BarSettings_t *settings, const BarUiMsg_t type,
+ 		const char *format, ...) {
+ 	va_list fmtargs;
++	FILE *out = BarControlIsEnabled () ? stderr : stdout;
+ 
+ 	assert (settings != NULL);
+ 	assert (type < MSG_COUNT);
+@@ -106,7 +108,7 @@
+ 		case MSG_QUESTION:
+ 		case MSG_LIST:
+ 			/* print ANSI clear line */
+-			fputs ("\033[2K", stdout);
++			fputs ("\033[2K", out);
+ 			break;
+ 
+ 		default:
+@@ -114,18 +116,18 @@
+ 	}
+ 
+ 	if (settings->msgFormat[type].prefix != NULL) {
+-		fputs (settings->msgFormat[type].prefix, stdout);
++		fputs (settings->msgFormat[type].prefix, out);
+ 	}
+ 
+ 	va_start (fmtargs, format);
+-	vprintf (format, fmtargs);
++	vfprintf (out, format, fmtargs);
+ 	va_end (fmtargs);
+ 
+ 	if (settings->msgFormat[type].postfix != NULL) {
+-		fputs (settings->msgFormat[type].postfix, stdout);
++		fputs (settings->msgFormat[type].postfix, out);
+ 	}
+ 
+-	fflush (stdout);
++	fflush (out);
+ }
+ 
+ typedef struct {
+@@ -900,6 +902,11 @@
+ 		PianoReturn_t pRet, CURLcode wRet) {
+ 	pid_t chld;
+ 	int pipeFd[2];
++
++	if (BarControlIsEnabled ()) {
++		BarControlOnEvent (type, curStation, curSong, player, stations, pRet, wRet);
++		return;
++	}
+ 
+ 	if (settings->eventCmd == NULL) {
+ 		/* nothing to do... */
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/src/ui_act.c work/src/ui_act.c
+--- clean/src/ui_act.c	2024-12-21 04:41:13
++++ work/src/ui_act.c	2026-12-17 13:30:48
+@@ -34,6 +34,7 @@
+ #include "ui.h"
+ #include "ui_readline.h"
+ #include "ui_dispatch.h"
++#include "control.h"
+ 
+ /*	standard eventcmd call
+  */
+@@ -233,6 +234,21 @@
+ 	}
+ }
+ 
++bool BarUiActSelectStationById (BarApp_t *app, const char *stationId) {
++	PianoStation_t *station;
++
++	if (app == NULL || stationId == NULL) {
++		return false;
++	}
++	station = PianoFindStationById (app->ph.stations, stationId);
++	if (station == NULL) {
++		return false;
++	}
++	app->nextStation = station;
++	drainPlaylist (app);
++	return true;
++}
++
+ /*	delete current station
+  */
+ BarUiActCallback(BarUiActDeleteStation) {
+@@ -265,6 +281,7 @@
+ 	CURLcode wRet;
+ 	PianoRequestDataExplain_t reqData;
+ 
++	memset (&reqData, 0, sizeof (reqData));
+ 	assert (selSong != NULL);
+ 
+ 	reqData.song = selSong;
+@@ -273,8 +290,14 @@
+ 	if (BarUiActDefaultPianoCall (PIANO_REQUEST_EXPLAIN, &reqData)) {
+ 		if (reqData.retExplain == NULL) {
+ 			BarUiMsg (&app->settings, MSG_ERR, "No explanation provided.\n");
++			if (BarControlIsEnabled ()) {
++				BarControlEmitExplanation ("");
++			}
+ 		} else {
+ 			BarUiMsg (&app->settings, MSG_INFO, "%s\n", reqData.retExplain);
++			if (BarControlIsEnabled ()) {
++				BarControlEmitExplanation (reqData.retExplain);
++			}
+ 			free (reqData.retExplain);
+ 		}
+ 	}
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* clean/src/ui_act.h work/src/ui_act.h
+--- clean/src/ui_act.h	2024-12-21 04:41:13
++++ work/src/ui_act.h	2026-12-17 13:27:30
+@@ -28,6 +28,8 @@
+ #include "main.h"
+ #include "ui_dispatch.h"
+ 
++bool BarUiActSelectStationById (BarApp_t *app, const char *stationId);
++
+ #define BarUiActCallback(name) void name (BarApp_t *app, \
+ 		PianoStation_t *selStation, PianoSong_t *selSong, \
+ 		BarUiDispatchContext_t context)

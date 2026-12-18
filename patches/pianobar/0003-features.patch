@@ -1,0 +1,582 @@
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* --exclude=clean2 --exclude=clean3 clean3/src/control.c src/src/control.c
+--- clean3/src/control.c	2026-12-17 14:51:23
++++ src/src/control.c	2026-12-17 15:09:54
+@@ -88,6 +88,26 @@
+ 	emitJson (newReply (id, true));
+ }
+ 
++static void replyOkMessage (int id, const char *message) {
++	json_object *reply = newReply (id, true);
++	if (message != NULL) {
++		json_object_object_add (reply, "message",
++				json_object_new_string (message));
++	}
++	emitJson (reply);
++}
++
++static bool getStringField (json_object *req, const char *key,
++		const char **out) {
++	json_object *value = NULL;
++	if (!json_object_object_get_ex (req, key, &value) ||
++			!json_object_is_type (value, json_type_string)) {
++		return false;
++	}
++	*out = json_object_get_string (value);
++	return true;
++}
++
+ static void replyError (int id, const char *message) {
+ 	json_object *reply = newReply (id, false);
+ 	json_object_object_add (reply, "error",
+@@ -234,6 +254,8 @@
+ 	emitJson (ev);
+ }
+ 
++static void emitSearchResults (const char *query, const PianoSearchResult_t *result);
++
+ static void emitTrackStarted (const PianoSong_t *song) {
+ 	json_object *ev = newEvent ("track_started");
+ 	json_object_object_add (ev, "track", songToJson (song));
+@@ -284,6 +306,53 @@
+ 	emitJson (ev);
+ }
+ 
++static void emitSearchResults (const char *query,
++		const PianoSearchResult_t *result) {
++	json_object *ev = newEvent ("search_results");
++	addString (ev, "query", query);
++	json_object *a = json_object_new_array ();
++	if (result != NULL) {
++		unsigned int count = 0;
++		PianoArtist_t *artist = result->artists;
++		PianoListForeachP (artist) {
++			if (count >= 6) {
++				break;
++			}
++			json_object *o = json_object_new_object ();
++			addString (o, "kind", "artist");
++			addString (o, "music_id", artist->musicId);
++			addString (o, "name", artist->name);
++			addString (o, "detail", "");
++			json_object_array_add (a, o);
++			count++;
++		}
++		PianoSong_t *song = result->songs;
++		PianoListForeachP (song) {
++			if (count >= 12) {
++				break;
++			}
++			json_object *o = json_object_new_object ();
++			addString (o, "kind", "song");
++			addString (o, "music_id", song->musicId);
++			addString (o, "name", song->title);
++			addString (o, "detail", song->artist);
++			json_object_array_add (a, o);
++			count++;
++		}
++	}
++	json_object_object_add (ev, "results", a);
++	emitJson (ev);
++}
++
++static void emitAccountSettings (const char *username,
++		bool explicitContentFilter) {
++	json_object *ev = newEvent ("account_settings");
++	addString (ev, "username", username);
++	json_object_object_add (ev, "explicit_content_filter",
++			json_object_new_boolean (explicitContentFilter));
++	emitJson (ev);
++}
++
+ void BarControlEmitError (const char *message) {
+ 	if (!controlEnabled) {
+ 		return;
+@@ -538,6 +607,184 @@
+ 		replyOk (id);
+ 		emitStations (app);
+ 		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "search_music") == 0) {
++		const char *query = NULL;
++		if (!getStringField (req, "query", &query)) {
++			replyError (id, "search_music needs a query");
++			return;
++		}
++		PianoSearchResult_t result;
++		memset (&result, 0, sizeof (result));
++		const char *error = BarUiActSearchMusic (app, query, &result);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOk (id);
++		emitSearchResults (query, &result);
++		PianoDestroySearchResult (&result);
++		return;
++	}
++
++	if (strcmp (cmd, "create_station_from_music") == 0) {
++		const char *musicId = NULL;
++		if (!getStringField (req, "music_id", &musicId)) {
++			replyError (id, "create_station_from_music needs a music id");
++			return;
++		}
++		const char *error = BarUiActCreateStationFromMusic (app, musicId);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOk (id);
++		emitStations (app);
++		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "create_station_from_track") == 0) {
++		const char *kind = NULL;
++		if (!getStringField (req, "kind", &kind)) {
++			replyError (id, "create_station_from_track needs a kind: song or artist");
++			return;
++		}
++		bool artist;
++		if (strcmp (kind, "artist") == 0) {
++			artist = true;
++		} else if (strcmp (kind, "song") == 0) {
++			artist = false;
++		} else {
++			replyError (id, "kind must be song or artist");
++			return;
++		}
++		const char *error = BarUiActCreateStationFromTrack (app, artist);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOk (id);
++		emitStations (app);
++		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "rename_station") == 0) {
++		const char *stationId = NULL;
++		const char *name = NULL;
++		if (!getStringField (req, "station", &stationId)) {
++			replyError (id, "rename_station needs a station id");
++			return;
++		}
++		if (!getStringField (req, "name", &name)) {
++			replyError (id, "rename_station needs a name");
++			return;
++		}
++		const char *error = BarUiActRenameStationById (app, stationId, name);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOk (id);
++		emitStations (app);
++		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "add_seed") == 0) {
++		const char *stationId = NULL;
++		const char *musicId = NULL;
++		if (!getStringField (req, "station", &stationId)) {
++			replyError (id, "add_seed needs a station id");
++			return;
++		}
++		if (!getStringField (req, "music_id", &musicId)) {
++			replyError (id, "add_seed needs a music id");
++			return;
++		}
++		const char *error = BarUiActAddSeed (app, stationId, musicId);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOkMessage (id, "Music added to station");
++		return;
++	}
++
++	if (strcmp (cmd, "add_shared_station") == 0) {
++		const char *stationId = NULL;
++		if (!getStringField (req, "station_id", &stationId)) {
++			replyError (id, "add_shared_station needs a station id");
++			return;
++		}
++		const char *error = BarUiActAddSharedStationById (app, stationId);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOk (id);
++		emitStations (app);
++		emitState (app, false);
++		return;
++	}
++
++	if (strcmp (cmd, "bookmark") == 0) {
++		const char *kind = NULL;
++		if (!getStringField (req, "kind", &kind)) {
++			replyError (id, "bookmark needs a kind: song or artist");
++			return;
++		}
++		bool artist;
++		if (strcmp (kind, "artist") == 0) {
++			artist = true;
++		} else if (strcmp (kind, "song") == 0) {
++			artist = false;
++		} else {
++			replyError (id, "kind must be song or artist");
++			return;
++		}
++		const char *error = BarUiActBookmarkCurrent (app, artist);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOkMessage (id, artist ? "Bookmarked artist" : "Bookmarked song");
++		return;
++	}
++
++	if (strcmp (cmd, "get_settings") == 0) {
++		PianoSettings_t settings;
++		const char *error = BarUiActGetSettings (app, &settings);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		replyOk (id);
++		emitAccountSettings (settings.username, settings.explicitContentFilter);
++		free (settings.username);
++		return;
++	}
++
++	if (strcmp (cmd, "set_settings") == 0) {
++		json_object *jexplicit = NULL;
++		if (!json_object_object_get_ex (req, "explicit_content_filter",
++				&jexplicit) ||
++				!json_object_is_type (jexplicit, json_type_boolean)) {
++			replyError (id, "set_settings needs explicit_content_filter true or false");
++			return;
++		}
++		bool enabled = json_object_get_boolean (jexplicit);
++		const char *error = BarUiActSetExplicitContentFilter (app, enabled);
++		if (error != NULL) {
++			replyError (id, error);
++			return;
++		}
++		emitAccountSettings (app->settings.username, enabled);
++		replyOkMessage (id, enabled ? "Explicit content filter on" :
++				"Explicit content filter off");
+ 		return;
+ 	}
+ 
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* --exclude=clean2 --exclude=clean3 clean3/src/ui_act.c src/src/ui_act.c
+--- clean3/src/ui_act.c	2026-12-17 14:51:23
++++ src/src/ui_act.c	2026-12-17 15:10:04
+@@ -325,6 +325,278 @@
+ 	return NULL;
+ }
+ 
++/*	search music and return artists and songs
++ *	caller must free result with PianoDestroySearchResult on success
++ *	@return NULL on success, or an error message
++ */
++const char *BarUiActSearchMusic (BarApp_t *app, const char *query,
++		PianoSearchResult_t *result) {
++	static char errorBuf[256];
++	PianoRequestDataSearch_t reqData;
++	PianoReturn_t pRet;
++	CURLcode wRet;
++
++	if (app == NULL || query == NULL || query[0] == '\0') {
++		return "search_music needs a query";
++	}
++	if (result == NULL) {
++		return "search result buffer missing";
++	}
++	memset (&reqData, 0, sizeof (reqData));
++	reqData.searchStr = (char *) query;
++	if (!BarUiPianoCall (app, PIANO_REQUEST_SEARCH, &reqData, &pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "search failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	*result = reqData.searchResult;
++	return NULL;
++}
++
++/*	create a station from a search music token
++ */
++static const char *createStationFromToken (BarApp_t *app, const char *token) {
++	static char errorBuf[256];
++	PianoRequestDataCreateStation_t reqData;
++	PianoReturn_t pRet;
++	CURLcode wRet;
++
++	reqData.token = (char *) token;
++	reqData.type = PIANO_MUSICTYPE_INVALID;
++	if (!BarUiPianoCall (app, PIANO_REQUEST_CREATE_STATION, &reqData,
++			&pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "create station failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
++const char *BarUiActCreateStationFromMusic (BarApp_t *app, const char *musicId) {
++	if (app == NULL || musicId == NULL || musicId[0] == '\0') {
++		return "create_station_from_music needs a music id";
++	}
++	return createStationFromToken (app, musicId);
++}
++
++/*	create a station from the current track or its artist
++ */
++const char *BarUiActCreateStationFromTrack (BarApp_t *app, bool artist) {
++	static char errorBuf[256];
++	PianoRequestDataCreateStation_t reqData;
++	PianoReturn_t pRet;
++	CURLcode wRet;
++
++	if (app == NULL || app->playlist == NULL) {
++		return "no track is playing";
++	}
++	if (app->playlist->trackToken == NULL ||
++			app->playlist->trackToken[0] == '\0') {
++		return "current track has no token";
++	}
++	reqData.token = app->playlist->trackToken;
++	reqData.type = artist ? PIANO_MUSICTYPE_ARTIST : PIANO_MUSICTYPE_SONG;
++	if (!BarUiPianoCall (app, PIANO_REQUEST_CREATE_STATION, &reqData,
++			&pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "create station failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
++/*	rename a station by id
++ */
++const char *BarUiActRenameStationById (BarApp_t *app, const char *stationId,
++		const char *name) {
++	static char errorBuf[256];
++	PianoReturn_t pRet;
++	CURLcode wRet;
++	PianoStation_t *station;
++	char newName[128];
++	size_t len;
++
++	if (app == NULL || stationId == NULL || stationId[0] == '\0') {
++		return "rename_station needs a station id";
++	}
++	if (name == NULL) {
++		return "rename_station needs a name";
++	}
++	while (*name == ' ' || *name == '\t') {
++		name++;
++	}
++	len = strlen (name);
++	while (len > 0 && (name[len - 1] == ' ' || name[len - 1] == '\t')) {
++		len--;
++	}
++	if (len == 0) {
++		return "station name must not be empty";
++	}
++	if (len > 100) {
++		return "station name is too long";
++	}
++	station = PianoFindStationById (app->ph.stations, stationId);
++	if (station == NULL) {
++		return "station not found";
++	}
++	if (!BarTransformIfShared (app, station)) {
++		return "cannot rename this station";
++	}
++	memcpy (newName, name, len);
++	newName[len] = '\0';
++	PianoRequestDataRenameStation_t reqData;
++	reqData.station = station;
++	reqData.newName = newName;
++	if (!BarUiPianoCall (app, PIANO_REQUEST_RENAME_STATION, &reqData,
++			&pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "rename station failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
++/*	add a music seed to a station
++ */
++const char *BarUiActAddSeed (BarApp_t *app, const char *stationId,
++		const char *musicId) {
++	static char errorBuf[256];
++	PianoReturn_t pRet;
++	CURLcode wRet;
++	PianoStation_t *station;
++
++	if (app == NULL || stationId == NULL || stationId[0] == '\0') {
++		return "add_seed needs a station id";
++	}
++	if (musicId == NULL || musicId[0] == '\0') {
++		return "add_seed needs a music id";
++	}
++	station = PianoFindStationById (app->ph.stations, stationId);
++	if (station == NULL) {
++		return "station not found";
++	}
++	if (!BarTransformIfShared (app, station)) {
++		return "cannot change this station";
++	}
++	PianoRequestDataAddSeed_t reqData;
++	reqData.station = station;
++	reqData.musicId = (char *) musicId;
++	if (!BarUiPianoCall (app, PIANO_REQUEST_ADD_SEED, &reqData, &pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "add music failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
++/*	add a shared station by its numeric id
++ */
++const char *BarUiActAddSharedStationById (BarApp_t *app, const char *stationId) {
++	static char errorBuf[256];
++	PianoRequestDataCreateStation_t reqData;
++	PianoReturn_t pRet;
++	CURLcode wRet;
++	char idBuf[50];
++	const char *p;
++
++	if (app == NULL || stationId == NULL) {
++		return "add_shared_station needs a station id";
++	}
++	for (p = stationId; *p != '\0'; p++) {
++		if (*p < '0' || *p > '9') {
++			return "station ID must use digits only";
++		}
++	}
++	if (p == stationId) {
++		return "add_shared_station needs a station id";
++	}
++	if ((size_t) (p - stationId) >= sizeof (idBuf)) {
++		return "station ID is too long";
++	}
++	memcpy (idBuf, stationId, (size_t) (p - stationId));
++	idBuf[p - stationId] = '\0';
++	reqData.token = idBuf;
++	reqData.type = PIANO_MUSICTYPE_INVALID;
++	if (!BarUiPianoCall (app, PIANO_REQUEST_CREATE_STATION, &reqData,
++			&pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "add shared station failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
++/*	bookmark the current track or its artist
++ */
++const char *BarUiActBookmarkCurrent (BarApp_t *app, bool artist) {
++	static char errorBuf[256];
++	PianoReturn_t pRet;
++	CURLcode wRet;
++
++	if (app == NULL || app->playlist == NULL) {
++		return "no track is playing";
++	}
++	if (app->playlist->trackToken == NULL ||
++			app->playlist->trackToken[0] == '\0') {
++		return "current track has no token";
++	}
++	if (!BarUiPianoCall (app,
++			artist ? PIANO_REQUEST_BOOKMARK_ARTIST : PIANO_REQUEST_BOOKMARK_SONG,
++			app->playlist, &pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "bookmark failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
++/*	read Pandora account settings into settings
++ */
++const char *BarUiActGetSettings (BarApp_t *app, PianoSettings_t *settings) {
++	static char errorBuf[256];
++	PianoReturn_t pRet;
++	CURLcode wRet;
++
++	if (app == NULL || settings == NULL) {
++		return "settings buffer missing";
++	}
++	memset (settings, 0, sizeof (*settings));
++	if (!BarUiPianoCall (app, PIANO_REQUEST_GET_SETTINGS, settings,
++			&pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "get settings failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
++/*	set the Pandora explicit content filter
++ */
++const char *BarUiActSetExplicitContentFilter (BarApp_t *app, bool enable) {
++	static char errorBuf[256];
++	PianoReturn_t pRet;
++	CURLcode wRet;
++	PianoRequestDataChangeSettings_t reqData;
++
++	if (app == NULL) {
++		return "helper is not ready";
++	}
++	if (app->settings.username == NULL || app->settings.password == NULL) {
++		return "login data is not available";
++	}
++	memset (&reqData, 0, sizeof (reqData));
++	reqData.currentUsername = app->settings.username;
++	reqData.currentPassword = app->settings.password;
++	reqData.explicitContentFilter = enable ? PIANO_TRUE : PIANO_FALSE;
++	if (!BarUiPianoCall (app, PIANO_REQUEST_CHANGE_SETTINGS, &reqData,
++			&pRet, &wRet)) {
++		snprintf (errorBuf, sizeof (errorBuf), "change settings failed: %s",
++				PianoErrorToStr (pRet));
++		return errorBuf;
++	}
++	return NULL;
++}
++
+ /*	delete current station
+  */
+ BarUiActCallback(BarUiActDeleteStation) {
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* --exclude=clean2 --exclude=clean3 clean3/src/ui_act.h src/src/ui_act.h
+--- clean3/src/ui_act.h	2026-12-17 14:51:23
++++ src/src/ui_act.h	2026-12-17 15:10:04
+@@ -31,6 +31,18 @@
+ bool BarUiActSelectStationById (BarApp_t *app, const char *stationId);
+ const char *BarUiActCreateStationFromQuery (BarApp_t *app, const char *query);
+ const char *BarUiActDeleteStationById (BarApp_t *app, const char *stationId);
++const char *BarUiActSearchMusic (BarApp_t *app, const char *query,
++		PianoSearchResult_t *result);
++const char *BarUiActCreateStationFromMusic (BarApp_t *app, const char *musicId);
++const char *BarUiActCreateStationFromTrack (BarApp_t *app, bool artist);
++const char *BarUiActRenameStationById (BarApp_t *app, const char *stationId,
++		const char *name);
++const char *BarUiActAddSeed (BarApp_t *app, const char *stationId,
++		const char *musicId);
++const char *BarUiActAddSharedStationById (BarApp_t *app, const char *stationId);
++const char *BarUiActBookmarkCurrent (BarApp_t *app, bool artist);
++const char *BarUiActGetSettings (BarApp_t *app, PianoSettings_t *settings);
++const char *BarUiActSetExplicitContentFilter (BarApp_t *app, bool enable);
+ 
+ #define BarUiActCallback(name) void name (BarApp_t *app, \
+ 		PianoStation_t *selStation, PianoSong_t *selSong, \
