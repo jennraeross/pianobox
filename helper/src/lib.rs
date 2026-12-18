@@ -2,4 +2,8 @@
 //!
 //! Work in progress. See `docs/rust-helper-plan.md`.
 
+pub mod config;
 pub mod crypto;
+pub mod error;
+pub mod request;
+pub mod response;
