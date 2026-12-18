@@ -64,32 +64,30 @@ Privacy & Security. There is also a `.zip` of the app.
 root access is needed.
 
 Each release also has a `SHA256SUMS` file. The installers include the helper
-and the helper's shared libraries, so you do not need to install FFmpeg or
-libao to run a release build.
+binary. You do not need to install FFmpeg or libao to run a release build.
 
 ## Requirements
 
 - A recent Rust toolchain (stable).
-- The helper binary (patched pianobar), built with `scripts/build-pianobar.sh`.
-- macOS: `ffmpeg@5` and `libao` (for example `brew install ffmpeg@5 libao`).
-- Linux: libao and FFmpeg 5 development packages. Linux is a target, but the
-  Linux build and media keys have not been checked yet.
+- The helper binary, built from the Rust code in `helper/`.
+- macOS: no extra packages (Xcode command line tools provide the compiler).
+- Linux: ALSA development headers and `pkg-config` to build the helper, for
+  example `sudo apt install libasound2-dev pkg-config`. Linux is a target,
+  but the Linux build and media keys have not been checked yet.
 
 ## Build the helper
 
-Pianobox uses a pinned copy of pianobar (2024.12.21) with a small patch series
-that adds a local JSON control channel. The build script fetches the source,
-applies the patches and builds the helper.
-
-macOS:
+The helper is a standalone Rust crate in `helper/`. It speaks the same
+JSON-lines control protocol as the old patched pianobar helper. It uses
+`cpal` for audio output and `syom` plus `symphonia` for decoding.
 
 ```sh
-brew install ffmpeg@5 libao
-scripts/build-pianobar.sh
+cargo build --release --locked --manifest-path helper/Cargo.toml --bin pianobar
 ```
 
-The helper is written to `target/pianobar/pianobar`. See
-`patches/pianobar/README.md` for what each patch does.
+The helper is written to `helper/target/release/pianobar`. The old C helper
+and `scripts/build-pianobar.sh` are still in the tree for rollback. See
+`docs/rust-helper-plan.md` for the full plan.
 
 ## Run the app
 
@@ -113,7 +111,7 @@ sidebar. This stops the helper. `Save and connect` writes the config and starts
 the helper again.
 
 `--helper PATH` and the `PIANOBAR_HELPER` environment variable change the helper
-binary path.
+binary path. Point `PIANOBAR_HELPER` at the old C helper to roll back.
 
 ## Using Pianobox
 
@@ -205,7 +203,8 @@ the mock.
 
 - `docs/control-protocol.md`: the JSON-lines control protocol between Pianobox
   and the helper.
-- `patches/pianobar/`: patch series for the pinned pianobar helper.
+- `helper/`: Rust helper crate (Pandora client, control channel and audio).
+- `patches/pianobar/`: patch series for the old C pianobar helper.
 - `src/`: app, UI panels, theme, worker, media keys and control client.
 - `src/bin/mock_helper.rs`: mock helper for tests.
 - `tests/`: end-to-end tests against the mock helper.
@@ -232,11 +231,13 @@ hand from the Actions tab to test a build without making a release.
 
 Pianobox uses these third-party parts:
 
-- pianobar is MIT-licensed. Keep its copyright and permission notice.
-- libao is GPL-2.0-or-later. A distributed helper linked to libao carries GPL
-  duties.
-- FFmpeg is LGPL-2.1-or-later by default. Some builds enable GPL parts.
+- The Rust helper uses open-source crates. Most are MIT or Apache-2.0; some use
+  ISC or other permissive licenses. `symphonia` is MPL-2.0. `helper/Cargo.lock`
+  lists all helper crates and their exact versions.
+- The old C helper is based on pianobar, which is MIT-licensed. Its optional
+  build uses libao (GPL-2.0-or-later) and FFmpeg (LGPL-2.1-or-later by default;
+  some builds enable GPL parts).
 - souvlaki is MIT-licensed.
 
-If Pianobox ships the helper, publish the helper source (pinned pianobar, the
-patch series and build scripts) and include all notices.
+If Pianobox ships the helper, publish the helper source in `helper/` and
+include all notices.

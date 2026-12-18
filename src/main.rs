@@ -49,7 +49,7 @@ fn default_helper() -> PathBuf {
     if let Some(path) = env::var_os("PIANOBAR_HELPER") {
         return PathBuf::from(path);
     }
-    let local = PathBuf::from("target/pianobar/pianobar");
+    let local = PathBuf::from("helper/target/release/pianobar");
     if local.is_file() {
         return local;
     }
@@ -103,7 +103,7 @@ Usage: pianobox [OPTIONS]
 Open the Pianobox desktop window.
 
 Options:
-  --helper PATH   helper binary (default: target/pianobar/pianobar)
+  --helper PATH   helper binary (default: helper/target/release/pianobar)
   --config PATH   config file (default: ~/.config/pianobar/config)
   -h, --help      show this help
 

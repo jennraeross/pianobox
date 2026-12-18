@@ -24,7 +24,7 @@ fn run() -> Result<()> {
     let options = parse_args()?;
     if !options.helper.exists() {
         bail!(
-            "helper not found at {}; run scripts/build-pianobar.sh",
+            "helper not found at {}; run cargo build --release --manifest-path helper/Cargo.toml --bin pianobar",
             options.helper.display()
         );
     }
@@ -281,7 +281,7 @@ fn parse_args() -> Result<Options> {
     let mut options = Options {
         helper: env::var_os("PIANOBAR_HELPER")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("target/pianobar/pianobar")),
+            .unwrap_or_else(|| PathBuf::from("helper/target/release/pianobar")),
         config: None,
         full: false,
         timeout: Duration::from_secs(30),
@@ -329,7 +329,7 @@ Usage: pianobox-probe [OPTIONS]
 Start the pianobar helper in control mode and check a session.
 
 Options:
-  --helper PATH   helper binary (default: target/pianobar/pianobar)
+  --helper PATH   helper binary (default: helper/target/release/pianobar)
   --config PATH   config file; omit to use pianobar's default config
   --full          also test volume, station switch, next, play and explain
   --timeout SECS  timeout per step (default: 30)

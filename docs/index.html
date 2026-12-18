@@ -184,24 +184,24 @@
 
           <ol class="steps">
             <li class="card">
-              <h3>1. Get the helper dependencies</h3>
-              <p>On macOS, install FFmpeg 5 and libao:</p>
-              <pre><code>brew install ffmpeg@5 libao</code></pre>
+              <h3>1. Get the build tools</h3>
               <p>
-                On Linux, install the libao and FFmpeg 5 development packages.
-                The Linux build has not been checked yet.
+                You need a recent stable Rust toolchain. On macOS, the Xcode
+                command line tools are enough. On Linux, install the ALSA
+                development headers and pkg-config, for example
+                <code>sudo apt install libasound2-dev pkg-config</code>.
               </p>
             </li>
             <li class="card">
               <h3>2. Build the helper</h3>
               <p>
-                Clone the repo, then run the script. It fetches the pinned
-                pianobar source, applies the patch series and builds the helper.
+                Clone the repo, then build the Rust helper. It needs no FFmpeg
+                or libao packages.
               </p>
               <pre><code>git clone https://github.com/jennraeross/pianobox.git
 cd pianobox
-scripts/build-pianobar.sh</code></pre>
-              <p>The helper is written to <code>target/pianobar/pianobar</code>.</p>
+cargo build --release --locked --manifest-path helper/Cargo.toml --bin pianobar</code></pre>
+              <p>The helper is written to <code>helper/target/release/pianobar</code>.</p>
             </li>
             <li class="card">
               <h3>3. Run Pianobox</h3>

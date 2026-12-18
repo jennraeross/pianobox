@@ -48,22 +48,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install helper dependencies (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg@5 libao
-
       - name: Install helper dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config \
-            libao-dev libcurl4-openssl-dev libgcrypt20-dev libjson-c-dev \
-            libavfilter-dev libavcodec-dev libavformat-dev libavutil-dev \
-            patchelf
+            build-essential pkg-config libasound2-dev patchelf
 
       - name: Build helper
-        run: scripts/build-pianobar.sh
+        run: cargo build --release --locked --manifest-path helper/Cargo.toml --bin pianobar
 
       - name: Build app
         run: cargo build --release --locked --bin pianobox
@@ -79,7 +72,7 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/icon.iconset dist
 
           cp target/release/pianobox "$APP/Contents/MacOS/pianobox"
-          packaging/macos/bundle-helper.sh target/pianobar/pianobar "$APP/Contents/MacOS"
+          cp helper/target/release/pianobar "$APP/Contents/MacOS/pianobar"
 
           for size in 16 32 128 256 512; do
             sips -z "$size" "$size" assets/icon.png --out "build/icon.iconset/icon_${size}x${size}.png" >/dev/null
@@ -112,7 +105,7 @@ jobs:
           mkdir -p "build/$NAME" dist
 
           cp target/release/pianobox "build/$NAME/pianobox"
-          packaging/linux/bundle-libs.sh target/pianobar/pianobar "build/$NAME"
+          packaging/linux/bundle-libs.sh helper/target/release/pianobar "build/$NAME"
           cp assets/icon.png "build/$NAME/icon.png"
           cp packaging/linux/pianobox.desktop "build/$NAME/pianobox.desktop"
           cp packaging/linux/install.sh "build/$NAME/install.sh"
