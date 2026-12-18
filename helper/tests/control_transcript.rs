@@ -1,11 +1,12 @@
 //! Control transcript test: run a helper binary against a fake Pandora server
 //! and compare its control-protocol output with a golden file.
 //!
-//! Recording the golden file with the C helper:
-//!   PIANOBOX_HELPER_BIN=$PWD/../target/pianobar/pianobar PIANOBOX_UPDATE_GOLDEN=1 \
-//!     cargo test --test control_transcript -- --ignored --nocapture
+//! By default this runs the Rust helper binary built by cargo and compares its
+//! output with `tests/golden/control-basic.jsonl`.
 //!
-//! Later, running the test without those variables checks the Rust helper.
+//! To re-record the golden file with the C helper:
+//!   PIANOBOX_HELPER_BIN=$PWD/../target/pianobar/pianobar PIANOBOX_UPDATE_GOLDEN=1 \
+//!     cargo test --test control_transcript -- --nocapture
 
 mod support;
 
@@ -259,7 +260,6 @@ fn canonical_lines(lines: &[String]) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "needs the Rust helper control mode; record the golden with the C helper first"]
 fn control_basic_transcript() {
     let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden/control-basic.jsonl");
