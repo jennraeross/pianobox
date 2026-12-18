@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Pianobox
+GenericName=Internet Radio Player
+Comment=Desktop app for Pandora radio
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=pianobox

@@ -45,11 +45,28 @@ fn main() -> eframe::Result {
     )
 }
 
+fn default_helper() -> PathBuf {
+    if let Some(path) = env::var_os("PIANOBAR_HELPER") {
+        return PathBuf::from(path);
+    }
+    let local = PathBuf::from("target/pianobar/pianobar");
+    if local.is_file() {
+        return local;
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("pianobar");
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+    }
+    local
+}
+
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
-        helper: env::var_os("PIANOBAR_HELPER")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("target/pianobar/pianobar")),
+        helper: default_helper(),
         config: None,
     };
 

@@ -50,6 +50,21 @@ Open this card from the `⋯` button next to any station and choose
 station, each with a `Remove` button. For stations other than QuickMix it also
 lists the station modes; click one to select it.
 
+## Download
+
+Prebuilt releases are on the
+[Releases](https://github.com/jennraeross/pianobox/releases) page.
+
+- **macOS (Apple Silicon)**: open `pianobox-<version>-macos-arm64.dmg` and
+drag Pianobox to Applications. The app is not notarized by Apple, so the first
+time right-click the app and choose `Open`, or allow it in System Settings →
+Privacy & Security. There is also a `.zip` of the app.
+- **Linux (x86_64)**: extract `pianobox-<version>-linux-x86_64.tar.gz` and run
+`./install.sh`. It installs to `~/.local` and adds a desktop menu entry. No
+root access is needed.
+
+Each release also has a `SHA256SUMS` file.
+
 ## Requirements
 
 - A recent Rust toolchain (stable).
@@ -192,6 +207,24 @@ the mock.
 - `src/`: app, UI panels, theme, worker, media keys and control client.
 - `src/bin/mock_helper.rs`: mock helper for tests.
 - `tests/`: end-to-end tests against the mock helper.
+
+## Releasing
+
+Releases are built by GitHub Actions in `.github/workflows/release.yml`.
+
+1. Bump `version` in `Cargo.toml` and commit the change.
+2. Create a matching tag and push it:
+
+   ```sh
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+The workflow checks that the tag matches `Cargo.toml`. It builds the helper and
+the app on macOS (arm64) and Linux (x86_64), then attaches the installers and a
+`SHA256SUMS` file to a new GitHub release. Tags with a hyphen, such as
+`v0.2.0-beta.1`, are marked as pre-releases. You can also run the workflow by
+hand from the Actions tab to test a build without making a release.
 
 ## Licenses
 
