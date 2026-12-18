@@ -1,0 +1,18 @@
+[package]
+name = "decode-compare"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone spike: not part of the main app build.
+
+[dependencies]
+# AAC (AAC-LC, HE-AAC v1/v2), also used to make HE-AAC samples.
+syom = "0.10.3"
+# MP3 decode (and WAV/AAC-LC probe, unused here).
+symphonia = { version = "0.6.1", features = ["mp3"] }
+# Second AAC decoder, a Rust port of fdk-aac. ADTS streams only in this tool.
+fdk-aac-rs = "0.1.0"
+
+[profile.release]
+opt-level = 3
