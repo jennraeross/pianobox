@@ -2564,6 +2564,7 @@ dependencies = [
  "anyhow",
  "eframe",
  "image",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "souvlaki",

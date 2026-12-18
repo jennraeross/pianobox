@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::env;
 use std::path::PathBuf;
 
@@ -30,11 +32,15 @@ fn main() -> eframe::Result {
         config,
     };
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([1240.0, 760.0])
+        .with_title("Pianobox");
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([1240.0, 760.0])
-            .with_title("Pianobox"),
+        viewport,
         ..Default::default()
     };
 
@@ -49,19 +55,31 @@ fn default_helper() -> PathBuf {
     if let Some(path) = env::var_os("PIANOBAR_HELPER") {
         return PathBuf::from(path);
     }
-    let local = PathBuf::from("helper/target/release/pianobar");
+    let helper_name = format!("pianobar{}", env::consts::EXE_SUFFIX);
+    let local = PathBuf::from("helper/target/release").join(&helper_name);
     if local.is_file() {
         return local;
     }
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sibling = dir.join("pianobar");
+            let sibling = dir.join(&helper_name);
             if sibling.is_file() {
                 return sibling;
             }
         }
     }
     local
+}
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/icon.png");
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = image.dimensions();
+    Some(egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -103,11 +121,12 @@ Usage: pianobox [OPTIONS]
 Open the Pianobox desktop window.
 
 Options:
-  --helper PATH   helper binary (default: helper/target/release/pianobar)
-  --config PATH   config file (default: ~/.config/pianobar/config)
+  --helper PATH   helper binary (default: helper/target/release/pianobar{})
+  --config PATH   config file (default: ~/.config/pianobar/config on macOS/Linux, %APPDATA%\\pianobar\\config on Windows)
   -h, --help      show this help
 
 Pianobox checks the config for a Pandora login. If there is none, it opens a
-setup screen and writes the login to the config file."
+setup screen and writes the login to the config file.",
+        env::consts::EXE_SUFFIX
     );
 }

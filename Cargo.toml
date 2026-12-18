@@ -19,6 +19,10 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] 
 [target.'cfg(target_os = "macos")'.dependencies]
 souvlaki = { version = "0.9", default-features = false }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+souvlaki = { version = "0.9", default-features = false }
+
 [[bin]]
 name = "pianobox-probe"
 path = "src/bin/probe.rs"

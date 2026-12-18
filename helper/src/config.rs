@@ -95,15 +95,29 @@ impl Default for Config {
     }
 }
 
+fn shell_command(cmd: &str) -> std::process::Command {
+    #[cfg(target_os = "windows")]
+    {
+        let mut command = std::process::Command::new("cmd.exe");
+        command.arg("/C").arg(cmd);
+        command
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut command = std::process::Command::new("sh");
+        command.arg("-c").arg(cmd);
+        command
+    }
+}
+
 impl Config {
     /// The password to log in with: `password_command` if set, else `password`.
     ///
-    /// The command runs through the shell (`sh -c`) like in C.
+    /// The command runs through the system shell (`sh -c` on Unix,
+    /// `cmd.exe /C` on Windows).
     pub fn resolve_password(&self) -> Result<String, String> {
         if let Some(cmd) = &self.password_command {
-            let output = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(cmd)
+            let output = shell_command(cmd)
                 .output()
                 .map_err(|e| format!("password_command failed: {e}"))?;
             if !output.status.success() {
@@ -363,7 +377,11 @@ mod tests {
     fn password_command_runs_and_trims() {
         let mut cfg = Config::default();
         cfg.password = Some("fallback".into());
-        cfg.password_command = Some("printf 'from-cmd\\n'".into());
+        #[cfg(target_os = "windows")]
+        let command = "echo from-cmd";
+        #[cfg(not(target_os = "windows"))]
+        let command = "printf 'from-cmd\\n'";
+        cfg.password_command = Some(command.into());
         assert_eq!(cfg.resolve_password().unwrap(), "from-cmd");
 
         cfg.password_command = None;

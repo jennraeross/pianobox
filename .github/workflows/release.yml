@@ -20,12 +20,15 @@ jobs:
             name: macos-arm64
           - os: ubuntu-24.04
             name: linux-x86_64
+          - os: windows-latest
+            name: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Resolve version
         id: version
+        shell: bash
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
@@ -37,6 +40,7 @@ jobs:
 
       - name: Check tag matches Cargo.toml
         if: github.ref_type == 'tag'
+        shell: bash
         run: |
           cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
           if [ "${GITHUB_REF_NAME}" != "v${cargo_version}" ]; then
@@ -60,6 +64,12 @@ jobs:
 
       - name: Build app
         run: cargo build --release --locked --bin pianobox
+
+      - name: Test app
+        run: cargo test --locked
+
+      - name: Test helper
+        run: cargo test --locked --manifest-path helper/Cargo.toml
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -121,6 +131,25 @@ jobs:
           tar -C build -czf "dist/${NAME}.tar.gz" "$NAME"
 
           ls -la dist
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "pianobox-$($env:VERSION)-windows-x86_64"
+          $folder = Join-Path "build" $name
+          if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+          if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
+          New-Item -ItemType Directory -Force -Path $folder, "dist" | Out-Null
+          Copy-Item "target\release\pianobox.exe" (Join-Path $folder "pianobox.exe")
+          Copy-Item "helper\target\release\pianobar.exe" (Join-Path $folder "pianobar.exe")
+          Copy-Item "assets\icon.png" (Join-Path $folder "icon.png")
+          Copy-Item "packaging\windows\README.txt" (Join-Path $folder "README.txt")
+          Compress-Archive -Path $folder -DestinationPath "dist\$name.zip"
+          Get-ChildItem "dist"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use eframe::egui;
 use pianobox::control::{Client, Command, Event};
-use pianobox::media::{MediaCommand, MediaKeys};
+use pianobox::media::MediaCommand;
+#[cfg(not(target_os = "windows"))]
+use pianobox::media::MediaKeys;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -45,15 +47,19 @@ fn run(
     let mut worker = Worker {
         event_tx,
         ctx,
+        #[cfg(not(target_os = "windows"))]
         media: None,
     };
 
+    #[cfg(not(target_os = "windows"))]
     match MediaKeys::start(move |command| {
         let _ = media_tx.send(WorkerCommand::Media(command));
     }) {
         Ok(keys) => worker.media = Some(keys),
         Err(error) => eprintln!("pianobox: media keys unavailable: {error:#}"),
     }
+    #[cfg(target_os = "windows")]
+    let _ = media_tx;
 
     let mut client = match Client::spawn(&helper, config.as_deref()) {
         Ok(client) => client,
@@ -104,6 +110,7 @@ fn run(
 struct Worker {
     event_tx: Sender<WorkerEvent>,
     ctx: egui::Context,
+    #[cfg(not(target_os = "windows"))]
     media: Option<MediaKeys>,
 }
 
@@ -117,6 +124,7 @@ impl Worker {
     }
 
     fn emit_helper(&mut self, event: Event) -> bool {
+        #[cfg(not(target_os = "windows"))]
         if let Some(media) = self.media.as_mut() {
             match &event {
                 Event::TrackStarted { track } => media.set_track(track),

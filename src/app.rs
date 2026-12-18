@@ -8,6 +8,8 @@ use eframe::egui::{
 };
 use pianobox::config::{self, LoginConfig};
 use pianobox::control::{Command, Event, MusicKind, Rating, State, Station, Track};
+#[cfg(target_os = "windows")]
+use pianobox::media::{MediaCommand, MediaKeys};
 
 use crate::panels::{self, ManageState, SearchState, SidebarPanel};
 use crate::theme::{self, Gradient};
@@ -63,6 +65,12 @@ pub struct PianoboxApp {
     commands: Option<Sender<WorkerCommand>>,
     events: Option<Receiver<WorkerEvent>>,
     worker: Option<JoinHandle<()>>,
+    #[cfg(target_os = "windows")]
+    media_keys: Option<MediaKeys>,
+    #[cfg(target_os = "windows")]
+    media_tx: Sender<MediaCommand>,
+    #[cfg(target_os = "windows")]
+    media_rx: Receiver<MediaCommand>,
     ready: bool,
     covers: HashMap<String, CoverState>,
     cover_tx: Sender<(String, Option<egui::ColorImage>)>,
@@ -92,12 +100,20 @@ impl PianoboxApp {
             Err(error) => (LoginConfig::default(), Some(format!("{error:#}"))),
         };
         let (cover_tx, cover_rx) = std::sync::mpsc::channel();
+        #[cfg(target_os = "windows")]
+        let (media_tx, media_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             helper: options.helper,
             config_path: options.config,
             commands: None,
             events: None,
             worker: None,
+            #[cfg(target_os = "windows")]
+            media_keys: None,
+            #[cfg(target_os = "windows")]
+            media_tx,
+            #[cfg(target_os = "windows")]
+            media_rx,
             ready: false,
             covers: HashMap::new(),
             cover_tx,
@@ -116,12 +132,57 @@ impl PianoboxApp {
             queue_scroll: 0.0,
             history_scroll: 0.0,
         };
+        #[cfg(target_os = "windows")]
+        app.start_media_keys(cc);
         if login.has_login() && load_error.is_none() {
             app.start_worker(cc.egui_ctx.clone());
         } else {
             app.open_setup(&login, load_error, false);
         }
         app
+    }
+
+    #[cfg(target_os = "windows")]
+    fn start_media_keys(&mut self, cc: &eframe::CreationContext<'_>) {
+        use raw_window_handle::HasWindowHandle;
+        let hwnd = cc
+            .window_handle()
+            .ok()
+            .and_then(|handle| pianobox::media::hwnd_from_raw_handle(handle.as_raw()));
+        let Some(hwnd) = hwnd else {
+            eprintln!("pianobox: media keys unavailable: no window handle");
+            return;
+        };
+        let media_tx = self.media_tx.clone();
+        match MediaKeys::start(hwnd, move |command| {
+            let _ = media_tx.send(command);
+        }) {
+            Ok(keys) => self.media_keys = Some(keys),
+            Err(error) => eprintln!("pianobox: media keys unavailable: {error:#}"),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn drain_media(&mut self) {
+        while let Ok(command) = self.media_rx.try_recv() {
+            if let Some(commands) = &self.commands {
+                let _ = commands.send(WorkerCommand::Media(command));
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn update_media(&mut self, event: &Event) {
+        if let Some(media) = self.media_keys.as_mut() {
+            match event {
+                Event::TrackStarted { track } => media.set_track(track),
+                Event::PlaybackChanged { playback } | Event::Progress { playback } => {
+                    media.set_playback(playback);
+                }
+                Event::State { state } => media.set_playback(&state.playback),
+                _ => {}
+            }
+        }
     }
 
     fn open_setup(&mut self, login: &LoginConfig, error: Option<String>, can_cancel: bool) {
@@ -222,7 +283,11 @@ impl PianoboxApp {
                 .as_ref()
                 .and_then(|events| events.try_recv().ok());
             match next {
-                Some(WorkerEvent::Event(event)) => self.apply_event(event),
+                Some(WorkerEvent::Event(event)) => {
+                    #[cfg(target_os = "windows")]
+                    self.update_media(&event);
+                    self.apply_event(event);
+                }
                 Some(WorkerEvent::Notice(message)) => self.show_notice(message),
                 Some(WorkerEvent::Error(message)) => {
                     self.show_error(message);
@@ -2656,6 +2721,8 @@ impl PianoboxApp {
 
 impl eframe::App for PianoboxApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "windows")]
+        self.drain_media();
         self.drain_worker();
         let ctx = ui.ctx().clone();
         self.poll_covers(&ctx);

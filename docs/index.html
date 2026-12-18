@@ -6,7 +6,7 @@
     <title>Pianobox — Pandora radio on your desktop</title>
     <meta
       name="description"
-      content="Pianobox is a desktop app for Pandora radio. A friendly front end for pianobar, written in Rust with egui. Works on macOS and Linux."
+      content="Pianobox is a desktop app for Pandora radio. A friendly front end for pianobar, written in Rust with egui. Works on macOS, Linux, and Windows."
     />
     <meta property="og:title" content="Pianobox — Pandora radio on your desktop" />
     <meta
@@ -55,7 +55,8 @@
           <p class="lede">
             Pianobox is a friendly desktop app for Pandora radio, written in
             Rust with egui. Browse your stations, manage seeds and mix, and
-            control playback from the keyboard. Works on macOS and Linux.
+            control playback from the keyboard. Works on macOS, Linux, and
+            Windows.
           </p>
           <div class="hero-actions">
             <a
@@ -188,7 +189,9 @@
                 You need a recent stable Rust toolchain. On macOS, the Xcode
                 command line tools are enough. On Linux, install the ALSA
                 development headers and pkg-config, for example
-                <code>sudo apt install libasound2-dev pkg-config</code>.
+                <code>sudo apt install libasound2-dev pkg-config</code>. On
+                Windows, use the MSVC toolchain and the Visual Studio Build
+                Tools (C++ workload).
               </p>
             </li>
             <li class="card">
@@ -200,16 +203,19 @@
               <pre><code>git clone https://github.com/jennraeross/pianobox.git
 cd pianobox
 cargo build --release --locked --manifest-path helper/Cargo.toml --bin pianobar</code></pre>
-              <p>The helper is written to <code>helper/target/release/pianobar</code>.</p>
+              <p>The helper is written to <code>helper/target/release/pianobar</code>
+                (<code>pianobar.exe</code> on Windows).</p>
             </li>
             <li class="card">
               <h3>3. Run Pianobox</h3>
               <pre><code>cargo run --release -- --config /path/to/config</code></pre>
               <p>
                 Omit <code>--config</code> to use
-                <code>~/.config/pianobar/config</code>. On first start, enter
-                your Pandora email and password in the setup screen. Pianobox
-                writes them to the config file with file mode <code>0600</code>.
+                <code>~/.config/pianobar/config</code> on macOS and Linux, or
+                <code>%APPDATA%\pianobar\config</code> on Windows. On first
+                start, enter your Pandora email and password in the setup
+                screen. Pianobox writes them to the config file with file mode
+                <code>0600</code> on macOS and Linux.
               </p>
             </li>
           </ol>

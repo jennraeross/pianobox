@@ -33,21 +33,52 @@ impl MediaCommand {
 }
 
 /// OS media keys and now-playing info.
-/// Uses MPRIS on Linux and the MediaPlayer framework on macOS.
+/// Uses MPRIS on Linux, the MediaPlayer framework on macOS, and Windows media
+/// controls on Windows.
 pub struct MediaKeys {
     controls: MediaControls,
 }
 
+#[cfg(target_os = "windows")]
+pub fn hwnd_from_raw_handle(
+    handle: raw_window_handle::RawWindowHandle,
+) -> Option<*mut std::ffi::c_void> {
+    match handle {
+        raw_window_handle::RawWindowHandle::Win32(handle) => {
+            Some(handle.hwnd.get() as *mut std::ffi::c_void)
+        }
+        _ => None,
+    }
+}
+
 impl MediaKeys {
     /// Register media keys. Each key press calls `on_command`.
+    #[cfg(not(target_os = "windows"))]
     pub fn start<F>(on_command: F) -> Result<Self>
+    where
+        F: Fn(MediaCommand) + Send + 'static,
+    {
+        Self::start_with_hwnd(None, on_command)
+    }
+
+    /// Register Windows media keys for the app window. Each key press calls
+    /// `on_command`.
+    #[cfg(target_os = "windows")]
+    pub fn start<F>(hwnd: *mut std::ffi::c_void, on_command: F) -> Result<Self>
+    where
+        F: Fn(MediaCommand) + Send + 'static,
+    {
+        Self::start_with_hwnd(Some(hwnd), on_command)
+    }
+
+    fn start_with_hwnd<F>(hwnd: Option<*mut std::ffi::c_void>, on_command: F) -> Result<Self>
     where
         F: Fn(MediaCommand) + Send + 'static,
     {
         let config = PlatformConfig {
             dbus_name: "pianobox",
             display_name: "Pianobox",
-            hwnd: None,
+            hwnd,
         };
         let mut controls = MediaControls::new(config)
             .map_err(|error| anyhow!("cannot start media keys: {error}"))?;

@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -456,27 +457,33 @@ fn playlist(station: &str, audio_port: u16) -> Value {
 
 pub fn write_config(dir: &Path, fx: &Fixture) -> PathBuf {
     let cfg = dir.join("config");
-    let fifo = dir.join("audio.fifo");
-    let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
-    assert!(status.success(), "mkfifo failed");
-    let fifo_path = fifo.clone();
-    thread::spawn(move || loop {
-        let Ok(mut f) = fs::File::open(&fifo_path) else {
-            break;
-        };
-        let mut buf = [0u8; 4096];
-        loop {
-            match f.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    // Drain at 44.1 kHz, 16-bit stereo speed (176,400 bytes/s) so
-                    // the helper plays in real time instead of instantly.
-                    let ms = (n as u64 * 1000 / 176_400).max(1);
-                    thread::sleep(Duration::from_millis(ms));
+    #[cfg(not(target_os = "windows"))]
+    let audio_pipe_line = {
+        let fifo = dir.join("audio.fifo");
+        let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success(), "mkfifo failed");
+        let fifo_path = fifo.clone();
+        thread::spawn(move || loop {
+            let Ok(mut f) = fs::File::open(&fifo_path) else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            loop {
+                match f.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        // Drain at 44.1 kHz, 16-bit stereo speed (176,400 bytes/s) so
+                        // the helper plays in real time instead of instantly.
+                        let ms = (n as u64 * 1000 / 176_400).max(1);
+                        thread::sleep(Duration::from_millis(ms));
+                    }
                 }
             }
-        }
-    });
+        });
+        format!("audio_pipe = {}\n", fifo.display())
+    };
+    #[cfg(target_os = "windows")]
+    let audio_pipe_line = String::new();
     let cert = fixtures_dir().join("tls/ca.pem");
     let text = format!(
         "user = test@example.com\n\
@@ -486,10 +493,10 @@ pub fn write_config(dir: &Path, fx: &Fixture) -> PathBuf {
          rpc_host = 127.0.0.1\n\
          rpc_tls_port = {}\n\
          ca_bundle = {}\n\
-         audio_pipe = {}\n",
+         {}",
         fx.rpc_port,
         cert.display(),
-        fifo.display()
+        audio_pipe_line
     );
     fs::write(&cfg, text).unwrap();
     cfg

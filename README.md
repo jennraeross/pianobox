@@ -2,7 +2,7 @@
 
 Pianobox is a desktop app for Pandora radio. It is written in Rust with
 [egui](https://github.com/emilk/egui), and it uses a small Rust helper
-process for Pandora and audio playback. It works on macOS and Linux.
+process for Pandora and audio playback. It works on macOS, Linux and Windows.
 
 Website: <https://jennraeross.github.io/pianobox/>
 
@@ -25,7 +25,7 @@ Website: <https://jennraeross.github.io/pianobox/>
   button to return to the full window (see below).
 - **Media keys**: use the keyboard media keys while Pianobox is open.
 - **First-run setup**: enter your Pandora email and password in the app. It
-  writes them to your pianobar config with file mode `0600`.
+  writes them to your pianobar config with file mode `0600` on macOS and Linux.
 
 Album art is downloaded from Pandora. If there is no art, or it cannot load,
 Pianobox shows a gradient placeholder.
@@ -62,8 +62,12 @@ Privacy & Security. There is also a `.zip` of the app.
 - **Linux (x86_64)**: extract `pianobox-<version>-linux-x86_64.tar.gz` and run
 `./install.sh`. It installs to `~/.local` and adds a desktop menu entry. No
 root access is needed.
+- **Windows (x86_64)**: extract `pianobox-<version>-windows-x86_64.zip` and run
+`pianobox.exe`. Keep `pianobar.exe` in the same folder. The build is not
+signed, so Windows may show a SmartScreen warning. Click `More info`, then
+`Run anyway`.
 
-Each release also has a `SHA256SUMS` file. The installers include the helper
+Each release also has a `SHA256SUMS` file. The packages include the helper
 binary. You do not need to install FFmpeg or libao to run a release build.
 
 ## Requirements
@@ -72,8 +76,12 @@ binary. You do not need to install FFmpeg or libao to run a release build.
 - The helper binary, built from the Rust code in `helper/`.
 - macOS: no extra packages (Xcode command line tools provide the compiler).
 - Linux: ALSA development headers and `pkg-config` to build the helper, for
-  example `sudo apt install libasound2-dev pkg-config`. Linux is a target,
-  but the Linux build and media keys have not been checked yet.
+  example `sudo apt install libasound2-dev pkg-config`.
+- Windows: Rust stable with the MSVC toolchain and Visual Studio Build Tools
+  (C++ workload). No extra audio packages are needed.
+
+Linux and Windows are targets, but their packaged builds and media keys have
+not been checked yet.
 
 ## Build the helper
 
@@ -85,8 +93,8 @@ JSON-lines control protocol. It uses `cpal` for audio output and `syom` plus
 cargo build --release --locked --manifest-path helper/Cargo.toml --bin pianobar
 ```
 
-The helper is written to `helper/target/release/pianobar`. See
-`docs/rust-helper-plan.md` for the design notes.
+The helper is written to `helper/target/release/pianobar` (`pianobar.exe` on
+Windows). See `docs/rust-helper-plan.md` for the design notes.
 
 ## Run the app
 
@@ -96,14 +104,16 @@ Build the helper first. Then:
 cargo run --release -- --config /path/to/config
 ```
 
-Omit `--config` to use `~/.config/pianobar/config` (`$XDG_CONFIG_HOME/pianobar/config`
-when set). Run `cargo run --release -- --help` to see all options.
+Omit `--config` to use `~/.config/pianobar/config` on macOS and Linux
+(`$XDG_CONFIG_HOME/pianobar/config` when set), or `%APPDATA%\pianobar\config`
+on Windows. Run `cargo run --release -- --help` to see all options.
 
 On the first start, Pianobox reads `user` and `password` (or `password_command`)
 from the config file. If it finds no login, it opens a setup screen. Enter your
 Pandora email and password there. Pianobox writes them to the config file with
-file mode `0600` and starts the helper. Other config keys and comments stay as
-they are.
+file mode `0600` on macOS and Linux, or in the per-user `%APPDATA%` folder on
+Windows, and starts the helper. Other config keys and comments stay as they
+are.
 
 To change accounts later, use `Login / Change account` at the bottom of the
 sidebar. This stops the helper. `Save and connect` writes the config and starts
@@ -145,6 +155,7 @@ Pianobox uses OS media keys through the `souvlaki` crate:
 
 - macOS: the MediaPlayer framework (shows in Control Center).
 - Linux: MPRIS over D-Bus with the zbus backend.
+- Windows: Windows media controls (shows in the media overlay).
 
 Media keys work while the app is open:
 
@@ -153,7 +164,8 @@ Media keys work while the app is open:
 - Previous does nothing, because pianobar has no previous-track command.
 
 If the media keys cannot start, the app still works and prints a note to stderr.
-Real media key presses and the Linux build have not been checked yet.
+Real media key presses and the packaged Windows and Linux builds have not been
+checked yet.
 
 ## Mock helper (safe testing)
 
@@ -165,6 +177,8 @@ and no Pandora account, and it never changes your account.
 cargo build --bin pianobox-mock-helper
 cargo run -- --helper target/debug/pianobox-mock-helper --config /tmp/pianobox-test-config
 ```
+
+On Windows the mock helper is `target/debug/pianobox-mock-helper.exe`.
 
 The mock serves three stations with three tracks each, progress updates, rating
 events, explanations and errors. Love keeps the track. Ban and Tired skip to
@@ -202,6 +216,7 @@ the mock.
 
 - `docs/control-protocol.md`: the JSON-lines control protocol between Pianobox
   and the helper.
+- `docs/windows-plan.md`: Windows build plan and notes.
 - `helper/`: Rust helper crate (Pandora client, control channel and audio).
 - `src/`: app, UI panels, theme, worker, media keys and control client.
 - `src/bin/mock_helper.rs`: mock helper for tests.
@@ -219,11 +234,12 @@ Releases are built by GitHub Actions in `.github/workflows/release.yml`.
    git push origin v0.1.0
    ```
 
-The workflow checks that the tag matches `Cargo.toml`. It builds the helper and
-the app on macOS (arm64) and Linux (x86_64), then attaches the installers and a
-`SHA256SUMS` file to a new GitHub release. Tags with a hyphen, such as
-`v0.2.0-beta.1`, are marked as pre-releases. You can also run the workflow by
-hand from the Actions tab to test a build without making a release.
+The workflow checks that the tag matches `Cargo.toml`. It runs the tests, builds
+the helper and the app on macOS (arm64), Linux (x86_64) and Windows (x86_64),
+then attaches the packages and a `SHA256SUMS` file to a new GitHub release. Tags
+with a hyphen, such as `v0.2.0-beta.1`, are marked as pre-releases. You can also
+run the workflow by hand from the Actions tab to test a build without making a
+release.
 
 ## Licenses
 

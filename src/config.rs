@@ -27,15 +27,51 @@ impl LoginConfig {
     }
 }
 
-/// pianobar's default config path: `$XDG_CONFIG_HOME/pianobar/config`,
-/// with `$HOME/.config` when `XDG_CONFIG_HOME` is unset.
+fn non_empty_env(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
+/// pianobar's default config path.
+///
+/// On macOS and Linux this is `$XDG_CONFIG_HOME/pianobar/config`, with
+/// `$HOME/.config` when `XDG_CONFIG_HOME` is unset. On Windows this is
+/// `%APPDATA%\pianobar\config`, with `%USERPROFILE%\.config` when `APPDATA`
+/// is unset.
 pub fn default_config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
+    #[cfg(target_os = "windows")]
+    {
+        windows_config_path(non_empty_env("APPDATA"), non_empty_env("USERPROFILE"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        unix_config_path(non_empty_env("XDG_CONFIG_HOME"), non_empty_env("HOME"))
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_config_path(
+    appdata: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+) -> PathBuf {
+    appdata
         .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"));
-    base.join("pianobar").join("config")
+        .or_else(|| userprofile.map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("pianobar")
+        .join("config")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unix_config_path(
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> PathBuf {
+    xdg_config_home
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"))
+        .join("pianobar")
+        .join("config")
 }
 
 /// Read the login keys from a pianobar config file.
@@ -255,5 +291,39 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_config_path_prefers_appdata() {
+        use std::ffi::OsString;
+        assert_eq!(
+            windows_config_path(
+                Some(OsString::from(r"C:\Users\me\AppData\Roaming")),
+                Some(OsString::from(r"C:\Users\me")),
+            ),
+            PathBuf::from(r"C:\Users\me\AppData\Roaming\pianobar\config")
+        );
+        assert_eq!(
+            windows_config_path(None, Some(OsString::from(r"C:\Users\me"))),
+            PathBuf::from(r"C:\Users\me\.config\pianobar\config")
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn unix_config_path_uses_xdg_or_home() {
+        use std::ffi::OsString;
+        assert_eq!(
+            unix_config_path(
+                Some(OsString::from("/tmp/xdg")),
+                Some(OsString::from("/home/me")),
+            ),
+            PathBuf::from("/tmp/xdg/pianobar/config")
+        );
+        assert_eq!(
+            unix_config_path(None, Some(OsString::from("/home/me"))),
+            PathBuf::from("/home/me/.config/pianobar/config")
+        );
     }
 }

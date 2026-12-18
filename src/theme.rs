@@ -1,6 +1,7 @@
 //! Colors, fonts and drawing helpers for the Pianobox design.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -152,8 +153,9 @@ pub fn bold(size: f32) -> FontId {
 }
 
 /// Load the UI fonts. On macOS this uses Avenir Next from the system font
-/// collection. Other systems try DejaVu Sans or Liberation Sans.
-/// The built-in egui fonts stay as fallbacks for missing glyphs.
+/// collection. Windows tries Segoe UI. Other systems try DejaVu Sans or
+/// Liberation Sans. The built-in egui fonts stay as fallbacks for missing
+/// glyphs.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let base = fonts
@@ -197,27 +199,40 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
     }
 
-    let candidates: [(&str, &str); 4] = [
+    let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        let windows_dir = std::env::var_os("WINDIR")
+            .or_else(|| std::env::var_os("SystemRoot"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let fonts_dir = windows_dir.join("Fonts");
+        candidates.push((
+            fonts_dir.join("segoeui.ttf"),
+            fonts_dir.join("segoeuib.ttf"),
+        ));
+    }
+    candidates.extend([
         (
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
         ),
         (
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+            PathBuf::from("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"),
         ),
         (
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+            PathBuf::from("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
         ),
         (
-            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+            PathBuf::from("/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf"),
+            PathBuf::from("/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf"),
         ),
-    ];
+    ]);
     for (regular_path, bold_path) in candidates {
         let (Ok(regular_bytes), Ok(bold_bytes)) =
-            (std::fs::read(regular_path), std::fs::read(bold_path))
+            (std::fs::read(&regular_path), std::fs::read(&bold_path))
         else {
             continue;
         };
