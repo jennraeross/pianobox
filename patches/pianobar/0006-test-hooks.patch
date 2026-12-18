@@ -1,0 +1,33 @@
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* --exclude=clean2 --exclude=clean3 --exclude=clean4 --exclude=clean5 clean6/src/main.c src/src/main.c
+--- clean6/src/main.c	2026-12-17 23:56:39
++++ src/src/main.c	2026-12-17 23:56:39
+@@ -265,6 +265,9 @@
+ 		BarPlayerReset (player);
+ 
+ 		app->player.url = curSong->audioUrl;
++		if (getenv ("PIANOBOX_PRINT_STREAM_URL") != NULL) {
++			fprintf (stderr, "pianobox: stream url: %s\n", curSong->audioUrl);
++		}
+ 		app->player.gain = curSong->fileGain;
+ 		app->player.songDuration = curSong->length;
+ 
+diff -ruN --exclude=*.o --exclude=*.d --exclude=*.lo --exclude=pianobar --exclude=libpiano* --exclude=clean2 --exclude=clean3 --exclude=clean4 --exclude=clean5 clean6/src/ui.c src/src/ui.c
+--- clean6/src/ui.c	2026-12-17 23:56:39
++++ src/src/ui.c	2026-12-17 23:56:39
+@@ -207,10 +207,15 @@
+ 	assert (settings->rpcHost != NULL);
+ 	assert (settings->rpcTlsPort != NULL);
+ 	assert (req->urlPath != NULL);
++	const char *httpPort = "80";
++	const char *envHttpPort = getenv ("PIANOBOX_RPC_HTTP_PORT");
++	if (!req->secure && envHttpPort != NULL && envHttpPort[0] != '\0') {
++		httpPort = envHttpPort;
++	}
+ 	int ret = snprintf (url, sizeof (url), "%s://%s:%s%s",
+ 		req->secure ? "https" : "http",
+ 		settings->rpcHost,
+-		req->secure ? settings->rpcTlsPort : "80",
++		req->secure ? settings->rpcTlsPort : httpPort,
+ 		req->urlPath);
+ 	assert (ret >= 0 && ret <= (int) sizeof (url));
+ 	debugPrint (DEBUG_NETWORK, "← %s\n", url);
